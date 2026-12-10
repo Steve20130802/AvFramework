@@ -1,0 +1,47 @@
+[
+  {
+    "id": "DEMO-HASH-SAMPLE",
+    "name": "演示文件哈希",
+    "description": "固定演示样本 AVFRAMEWORK-DEMO-HASH-SAMPLE-v1 的 SHA-256（无害）",
+    "severity": "High",
+    "kind": "Sha256",
+    "pattern": "f6ab68513d77ebc53b6f0b47aac9047b970afcf51595351d702e3d895572d7e3",
+    "enabled": true
+  },
+  {
+    "id": "DEMO-MARKER-TEXT",
+    "name": "演示威胁标记（文本）",
+    "description": "匹配演示标记 AVFRAMEWORK-DEMO-THREAT-BETA 的文本片段",
+    "severity": "High",
+    "kind": "TextPattern",
+    "pattern": "AVFRAMEWORK-DEMO-THREAT-BETA",
+    "enabled": true
+  },
+  {
+    "id": "DEMO-MARKER-HEX",
+    "name": "演示威胁标记（十六进制）",
+    "description": "匹配演示用标记 AVFRAMEWORK-DEMO-THREAT 的字节序列",
+    "severity": "Medium",
+    "kind": "HexPattern",
+    "pattern": "41 56 46 52 41 4D 45 57 4F 52 4B 2D 44 45 4D 4F 2D 54 48 52 45 41 54",
+    "enabled": true
+  },
+  {
+    "id": "DEMO-REGEX-MARKER",
+    "name": "演示正则规则",
+    "description": "示例正则规则，匹配 AVFRAMEWORK-DEMO-REGEX 标记",
+    "severity": "Low",
+    "kind": "Regex",
+    "pattern": "(?i)AVFRAMEWORK-DEMO-REGEX",
+    "enabled": true
+  },
+  {
+    "id": "DEMO-DISABLED",
+    "name": "已停用示例规则",
+    "description": "演示 Enabled=false 的规则会被跳过",
+    "severity": "Low",
+    "kind": "TextPattern",
+    "pattern": "THIS-RULE-IS-DISABLED",
+    "enabled": false
+  }
+]

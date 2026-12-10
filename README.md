@@ -1,0 +1,362 @@
+# AV Framework
+
+一个 **C# / .NET 9 + WPF** 的开源杀毒软件**框架演示**（非商用）。它提供病毒扫描产品的完整骨架：
+多线程扫描引擎、可编辑特征库、隔离区、审计日志、实时防护接入口，并配有可自动化的单元测试与无界面自检。
+
+> ⚠️ **定位声明**：这是一个**框架**，不是可用的杀毒软件。
+> 内置“特征库”只包含 5 条**无害演示标记**规则，用于验证流程与回归测试；不含真实病毒库，
+> 也不能替代任何商业安全产品。
+
+---
+
+## 功能一览
+
+| 模块 | 说明 |
+| --- | --- |
+| 多线程扫描引擎 | 目录 / 单文件 / 全盘扫描；`Parallel.ForEachAsync` 并发；进度事件；可随时中断；跳过符号链接避免循环 |
+| 特征库 | JSON 规则，支持 **SHA-256 哈希 / 十六进制字节序列 / 文本片段 / 正则** 四种匹配；可改文件后“重新加载” |
+| 隔离区 | 移入时对副本做 XOR 混淆并删除原文件，支持还原（重名自动改名）与永久删除；`index.json` 持久化 |
+| 审计日志 | 按分类（scan / quarantine / realtime / system）写 JSONL 日志，内存保留最近 5000 条供界面查看 |
+| **自动防护** | 实时防护基于 `FileSystemWatcher`，**发现威胁默认自动隔离**（界面可关闭）；托盘常驻，点 X 最小化而不退出 |
+| **低内存占用** | 扫描与实时分析均为**流式分块匹配**，内存占用**与文件大小无关**（200 MB 文件增量约 12 MB） |
+| **开机自启** | 两种方式可切换：当前用户 Run 键（免管理员）/ 计划任务（最高权限，需管理员）；自启后安静驻留托盘 |
+| 界面 | WPF 六页签：扫描、隔离区、日志、实时防护、特征库、启动与防护 |
+| 质量保障 | xUnit 单元测试 169 项 + 无界面端到端自检（`--selftest`）+ 内存基准（`--benchmark`） |
+| **快捷启动** | 双击 `run.bat` 一键启动（首次自动编译）；可在界面/命令行创建带盾牌图标的桌面与开始菜单快捷方式 |
+| **特征库工具链** | 导入/导出（JSON + YARA）、校验、去重、白名单、统计、版本管理、热重载 |
+| **YARA 支持** | 内置 YARA 子集解析器（无原生依赖）：文本/十六进制/正则字符串、`and`/`or`/`not`/括号、`all/any/N of them`、`($a*)`、`filesize` 比较 |
+| **特征提取器** | 从任意样本自动生成 SHA-256 / 字符串 / PE 节区特征规则 |
+| **公开测试样本** | EICAR 标准测试字符串（非病毒），用于验证检测链路
+
+## 环境要求
+
+- Windows 10 / 11
+- [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0)（界面为 `net9.0-windows`）
+
+## 快速开始
+
+### 最省事：双击 `run.bat`
+
+```
+run.bat              双击即启动图形界面（首次运行会自动编译）
+run.bat --selftest   无界面自检
+run.bat --install-shortcut   创建桌面 + 开始菜单快捷方式
+```
+
+命令行等价的 PowerShell 版本（`run.ps1`）支持更多开关：
+
+```powershell
+.\run.ps1              # 启动图形界面
+.\run.ps1 -NoBuild     # 跳过构建检查，直接用现有产物启动（最快）
+.\run.ps1 --selftest   # 自检
+.\run.ps1 --benchmark --size-mb 200
+```
+
+> `run.bat` 会用 `-ExecutionPolicy Bypass` 调用 `run.ps1`，因此**不需要**修改系统执行策略。
+
+### 桌面 / 开始菜单快捷方式
+
+任选一种方式创建（不需要管理员权限）：
+
+- 界面：「启动与防护」页签 →「快捷启动」→「创建桌面快捷方式」
+- 命令行：`run.bat --install-shortcut`
+- 直接运行：`AvFramework.App.exe --install-shortcut`
+
+之后**双击桌面图标即可启动**，无需打开项目文件夹或命令行。图标为内置盾牌图标（exe 已嵌入多分辨率 ico）。
+
+### 开发者命令
+
+```powershell
+# 1. 构建（0 警告 0 错误）
+dotnet build AvFramework.sln -c Release
+
+# 2. 运行单元测试（169 项）
+dotnet test AvFramework.sln -c Release
+
+# 3. 无界面自检：生成演示样本 → 扫描 → 隔离 → 还原 → 删除 → 实时监听，
+#    结果写入 selftest-report.txt，退出码 0 表示通过
+src\AvFramework.App\bin\Release\net9.0-windows\AvFramework.App.exe --selftest
+
+# 4. 打开图形界面
+dotnet run --project src\AvFramework.App -c Release
+
+# 5. 内存基准：生成 200MB 文件（标记在末尾）并测量扫描峰值内存
+src\AvFramework.App\bin\Release\net9.0-windows\AvFramework.App.exe --benchmark --size-mb 200
+
+# 6. 检查脚本编码（.ps1 需 UTF-8 BOM、.bat 需纯 ASCII）
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\check-encoding.ps1
+```
+
+自检可指定输出位置与数据目录：
+
+```powershell
+AvFramework.App.exe --selftest --report D:\out\report.txt --data-dir D:\out\data
+```
+
+## 三项关键能力
+
+### 1. 自动防护
+
+实时防护监听目录，**发现威胁后默认自动隔离**（`settings.json` 的 `AutoQuarantine`，界面「启动与防护」页签可关闭）。
+被隔离的文件会记入 `_quarantined` 集合，避免隔离动作本身再次触发文件事件造成循环。
+
+程序常驻托盘：点窗口的 **X 不会退出**，而是最小化到托盘继续防护；真正退出请用托盘菜单「退出」。
+
+### 2. 低内存占用
+
+扫描与实时分析都使用 **`StreamingSignatureMatcher`**：按 64KB 分块读取，块之间保留 `最长模式长度-1` 字节重叠，
+因此**跨块边界的模式也能命中**；SHA-256 在同一遍读取中增量计算，不二次读盘。
+
+内存占用与文件大小**无关**，实测（同一台机器）：
+
+| 场景 | 峰值工作集 |
+| --- | --- |
+| 旧实现（`File.ReadAllBytes`）扫描 200MB 文件 | **223 MB** |
+| 新实现（流式分块）扫描 200MB 文件 | **28 MB**（增量约 12 MB） |
+
+实时防护另有 `MaxConcurrentAnalyzes`（默认 `CPU/2`，1–4）限制并发分析数，防抖字典有上限并定期清理，
+内存不会随运行时间增长。
+
+> 说明：正则规则无法在二进制流上安全跨块匹配，仅对 ≤8MB 的文件启用（`MaxRegexFileSize`）。
+
+### 3. 开机自启
+
+| 方式 | 实现 | 权限 | 特点 |
+| --- | --- | --- | --- |
+| 当前用户 | `HKCU\...\Run` 键 | **无需管理员** | 登录后启动，不弹 UAC；无法提权 |
+| 计划任务 | `schtasks /SC ONLOGON /RL HIGHEST` | **需要管理员** | 最高权限运行，可监控更多目录 |
+
+在「启动与防护」页签切换并点「应用设置」即可。启用一种方式会自动清理另一种，避免出现两个实例。
+自启时附加 `--autostart`，程序**安静启动**：不显示主窗口，直接驻留托盘并开启实时防护。
+
+## 特征库工具链
+
+> ⚠️ **重要：本项目不含真实病毒特征。** 内置规则只有演示标记与 EICAR 公开测试字符串。
+> 详见文末「关于“病毒库”的说明」。
+
+### 命令行
+
+```powershell
+$exe = "src\AvFramework.App\bin\Release\net9.0-windows\AvFramework.App.exe"
+
+& $exe --db-stats                      # 统计（版本/类型/级别/来源/白名单）
+& $exe --db-list                       # 列出全部规则
+& $exe --db-import rules.yar           # 导入 YARA 规则（或 .json）
+& $exe --db-export out.yar             # 导出（.yar 导出 YARA 规则集，.json 导出全部）
+& $exe --db-whitelist C:\build         # 加白名单（排除误报，支持目录）
+& $exe --db-unwhitelist C:\build       # 移除白名单
+& $exe --extract sample.dll            # 预览特征提取结果（不写库）
+& $exe --extract-import sample.dll     # 提取并写入特征库
+& $exe --eicar-test                    # 用 EICAR 验证检测链路
+```
+
+### 界面
+「特征库」页签提供：重新加载、导入规则、导出 JSON/YARA、打开特征库目录，
+并显示版本号、按类型/级别/来源的统计，以及规则的来源与标签列。
+
+### YARA 支持范围
+
+自研子集解析器（避免 `dnYara`/`YaraSharp` 这类需要额外原生 `yara.dll` 的依赖）：
+
+| 支持 | 不支持（遇到时保守返回“不匹配”并给出警告，绝不误报） |
+| --- | --- |
+| `strings:` 文本 / 十六进制（含 `??` 通配）/ 正则 | `import "pe"` 等模块 |
+| 修饰符 `nocase` / `wide` / `ascii` / `fullword` | 十六进制跳转 `[n-m]` |
+| `condition:` `$a`、`not`、`and`（优先于 `or`）、括号 | `for` 循环、字符串偏移运算 |
+| `all/any/N of them`、`all/any of ($a*)` | 正则高级语法、`of` 复合条件 |
+| `filesize > <<= >= ==`（含 KB/MB/GB） | |
+
+### 特征提取器
+
+从样本自动生成规则：
+- **SHA-256 整文件哈希**（零误报，但只能精确命中同一文件）
+- **可打印字符串**（已过滤编译器/运行时噪音：`k__BackingField`、`g__`、类型名、构建路径等）
+- **PE 节区信息**（位数、机器类型、节区名、时间戳）
+
+**请只对你拥有或有权处理的文件使用。**
+
+## 安全护栏（自动隔离）
+
+内置的是**演示特征库**，因此自动隔离**默认只允许在“受控目录”内生效**
+（默认 `<数据目录>\demo`）。监控真实目录（下载/文档/缓存）时，命中只会**告警、不隔离**，
+界面会明确提示。这样即使规则命中用户真实文件，也不会把它移走。
+
+> 修改 `settings.json` 的 `AutoQuarantineOnlyInDemoDirs: false` 可解除限制——
+> 但用演示规则对真实目录自动隔离**会误伤你的文件**，不建议。
+
+## 项目结构
+
+```
+AvFramework.sln
+run.bat / run.ps1              一键启动（自动判断是否需要构建）
+src/
+  AvFramework.Core/            类库（net9.0-windows，无 UI 依赖，可独立复用/测试）
+    Models/                    ScanRequest/ScanResult/Detection/ScanError、规则、隔离项、日志
+    Scanning/                  IScanEngine + ScanEngine、IFileAnalyzer + SignatureFileAnalyzer
+    Signatures/                ISignatureStore + JsonSignatureStore、SignatureMatcher
+                               StreamingSignatureMatcher（流式分块匹配）、示例特征库
+    Quarantine/                IQuarantineService + QuarantineService
+    RealTime/                  IRealTimeProtection + FileSystemWatcherRealTimeProtection、RealTimeSettings
+    Settings/                  AppSettings/AppSettingsStore、AutoStartManager（开机自启）
+                               ShortcutManager（桌面/开始菜单快捷方式）
+    Logging/                   IAppLogger + FileAppLogger
+    AvFrameworkPaths.cs        数据目录布局
+    AvFrameworkServices.cs     组合根（唯一的装配入口）
+  AvFramework.App/             WPF 界面（net9.0-windows）
+    Assets/app.ico             应用图标（多分辨率，含 16px）
+    MainWindow.xaml(.cs)       六个页签 + 托盘
+    SelfTest.cs                无界面自检
+    Benchmark.cs               内存/性能基准
+    ShortcutTargets.cs         解析快捷方式应指向的目标
+tests/
+  AvFramework.Core.Tests/      xUnit 测试（169 项）
+tools/
+  make-icon.py                 生成 app.ico
+  check-encoding.ps1           校验 .ps1(BOM) 与 .bat(ASCII) 编码
+  check-syntax.ps1             校验 run.ps1 语法
+```
+
+**分层原则**：界面与自检都只通过 `AvFrameworkServices.CreateDefault()` 拿到服务，
+所有能力都以接口暴露，便于替换实现（例如换 SQLite 特征库、换内核级驱动做实时防护）。
+
+> ⚠️ **脚本编码约定**：Windows PowerShell 5.1 在没有 BOM 时按系统 ANSI（中文环境为 GBK）读取 `.ps1`，
+> 含中文的脚本会**直接解析失败**；`.bat` 中的非 ASCII 文本也会因 OEM 代码页被拆行。
+> 因此：**`.ps1` 必须保存为 UTF-8 with BOM，`.bat` 只写 ASCII**。
+> 修改脚本后请运行 `tools\check-encoding.ps1` 自检。
+
+## 扩展点
+
+| 想做的事 | 怎么做 |
+| --- | --- |
+| 换特征库存储 | 实现 `ISignatureStore`，在 `AvFrameworkServices` 里替换 |
+| 加检测能力（YARA / 启发式 / 云查杀） | 实现 `IFileAnalyzer`，注册进 `ScanEngine` 的分析器列表 |
+| 换日志落库 | 实现 `IAppLogger` |
+| 内核级实时拦截 | 实现 `IRealTimeProtection`（minifilter 驱动），上层事件模型不变 |
+
+## 数据目录
+
+默认 `%LOCALAPPDATA%\AvFrameworkDemo`：
+
+```
+signatures.json      特征库（首次运行从内置示例写出，可自行编辑）
+settings.json        应用配置（自动隔离、开机自启方式、启动时开启防护、并发上限）
+quarantine/          隔离副本（*.qtn）与 index.json
+logs/                scan.log / quarantine.log / realtime.log / system.log
+```
+
+## 已知限制 / 安全说明
+
+- **无真实病毒库**：演示规则仅用于验证流程。
+- **隔离区混淆是演示级**：仅做 XOR 混淆，生产环境应使用 DPAPI/证书加密并做完整性校验。
+- **实时防护为纯用户态**：`FileSystemWatcher` 只能在写入**之后**发现威胁，无法阻断写入；
+  真正“写到磁盘前拦截”需要文件系统微过滤驱动（minifilter）。
+- **自动隔离是可逆的保守策略**：误报时可在「隔离区」页签还原原文件。
+- **计划任务自启需要管理员**：非管理员点击会被拒绝并提示改用「当前用户」方式，不会静默失败。
+- **全盘扫描**会遍历所有固定磁盘，耗时很长，且同样会受权限限制。
+- **扫描范围不完整会显式提示**：无法访问的目录会写入日志并在界面弹窗列出（见下）。
+- **正则规则仅对 ≤8MB 文件生效**：流式匹配无法安全地在二进制流上跨块执行正则。
+
+## 关于“病毒库”的说明
+
+本项目**没有、也不会**内置真实恶意软件的哈希库。原因：
+
+- 真实病毒特征库的价值全部来自真实样本，而我无法验证它们的使用场景；
+- 分发真实恶意样本或其指纹有实际风险。
+
+**实际提供的是**：一个完整、好用、可扩展的**特征库工具链**——
+你可以用自己的规则、内部样本或公开规则集（如社区 YARA 规则）填充它。
+EICAR 这类**公开测试样本**足以验证“检测链路真的在工作”。
+
+这正是行业里“引擎/框架”与“病毒库内容”分工的做法：框架负责能力，库负责数据。
+
+## 相对初版的修复
+
+### 自动防护曾误隔离真实文件（严重）
+
+实测中曾出现：自动防护在**用户真实目录**（含网易云音乐缓存、本项目构建产物）运行，
+把命中演示标记的 `.dll` **自动隔离**，且因监控范围过大导致分析队列被撑满。
+
+根因与修复：
+- **根因**：`AutoQuarantine` 默认开启 + 监控目录默认取 `Downloads`/`Documents` + 无范围限制。
+- **修复**：
+  1. 新增 `RealTimeSettings.AutoQuarantineOnlyInAllowedRoots`（默认 `true`），
+     自动隔离只允许在受控目录内生效，其他位置仅告警；
+  2. 默认受控目录为 `<数据目录>\demo`，**绝不包含用户主目录**；
+  3. 界面默认监控目录改为该 demo 目录，并用外（真实）目录启动时自动降级为仅告警；
+  4. 新增 `AutoQuarantineSafetyTests`（10 项）锁定该行为，含“相似前缀不被误判”等边界。
+- 受影响文件已还原，详见提交说明。
+
+### `filesize == N` 永远不成立
+
+条件分词把 `==` 拆成了两个 `=`，导致等值比较恒为 `false`。已修正双字符比较符（`<=`/`>=`/`==`）识别。
+
+### YARA 十六进制通配 `??` 从不生效
+
+含 `??` 的十六进制串被登记为字面字节模式，而字面匹配无法处理通配，
+导致这类规则**永远不命中**。修复：通配十六进制改用正则匹配，并纳入“需要完整文本”路径。
+
+### PE 位数判定错误
+
+可选头魔数偏移少算了 COFF 头里的位置，导致 32/64 位判断不可靠。已按
+`PE 签名(4) + COFF 头(20)` 计算，并用真实 `kernel32.dll` 做了回归测试。
+
+### 特征提取混入编译器噪音
+
+初版把 `<X>k__BackingField`、`g__` 局部函数名、类型全名、构建绝对路径都当成了特征，
+这些跨构建都会变、毫无区分度。已加入过滤并有回归测试。
+
+### 特征库页签工具栏重叠
+
+按钮与统计文本挤在同一行互相覆盖，已改为两行布局。
+
+### 启动脚本的中文乱码（脚本无法运行）
+
+首版 `run.ps1` / `run.bat` 含中文，但都没处理编码，结果两个脚本**都无法运行**：
+
+- `.ps1` 无 UTF-8 BOM，Windows PowerShell 5.1 按 GBK 读取，中文变乱码 →
+  字符串终止符丢失 → `Array index expression is missing or not valid` 等解析错误；
+- `.bat` 含中文注释，`cmd.exe` 按 OEM 代码页解析 → 中文行被当成命令执行 →
+  `'xxx' is not recognized as an internal or external command`。
+
+修复：`.ps1` 保存为 **UTF-8 with BOM**；`.bat` **改为纯 ASCII**（仅保留英文注释），
+实际逻辑放在 `run.ps1` 中。并新增 `tools/check-encoding.ps1` 防止回归。
+
+### 流式匹配的跨块偏移计算错误
+
+首版流式匹配器在计算命中偏移时，把 `absoluteBase`（已读字节数）直接当作缓冲区起点对应的文件偏移，
+忽略了缓冲区开头还保留着上一块的重叠区，导致**跨块命中的偏移偏大 `overlap` 字节**（实测 1024 → 1051）。
+虽然不影响“是否命中”的判断，但会误导取证与界面展示。
+
+修复：缓冲区起始偏移改为 `absoluteBase - carry`。回归测试为
+`StreamingSignatureMatcherTests.Match_MarkerStraddlingChunkBoundary_IsStillFound`（+0/-1/+1 三种边界相对位置）
+与 `Match_FilesLargerThanChunkCount_NoDuplicateOrMissedDetection`。
+
+### 信号分析器曾写死 64MB 上限，导致“请求允许但偷偷跳过”
+
+`SignatureFileAnalyzer` 自带 64MB 上限，而 `ScanRequest.MaxFileSizeBytes` 由调用方设置。
+当请求上限被调大时，分析器仍按 64MB 跳过文件，造成**静默漏检**（实测 200MB 文件被跳过）。
+现改为不设上限，由扫描请求统一控制。
+
+### 枚举失败曾被静默吞掉（安全相关）
+
+`ScanEngine` 原先用 `catch { onError(); }` 吞掉所有异常，只把 `Errors` 计数加一：
+无权限目录里的文件会被**悄悄跳过**，`scan.log` 中不留任何痕迹，界面却显示“扫描完成”。
+攻击者只需把恶意文件放到普通用户不可读的目录，即可绕过扫描而不被发现。
+
+现已修复：
+
+- 每次枚举失败都记录**具体路径 + 原因**到 `ScanResult.ErrorDetails`（新增 `ScanError` 类型）；
+- 同时以 `ERROR` 级别写入 `scan.log`，扫描结束再补一条“扫描范围不完整”汇总；
+- 新增 `ScanResult.IsComplete`（有失败路径或被打断即为 `false`）；
+- 界面在有失败路径时弹窗列出受影响的路径，而不是笼统显示“完成”。
+
+回归测试：`ScanEngineTests.MissingTargetFile_IsRecordedAsErrorNotSilentlyIgnored`、
+`ScanEngineTests.MissingTargetDirectory_IsRecordedAsError`、
+`EndToEndTests.EnumeratedFailures_AreAuditedToScanLog`。
+
+> 注：`Move-Item` 恢复源文件可能造成**源文件比产物更旧**，使 MSBuild 增量构建误判“已是最新”。
+> 遇到“改了却没生效”的诡异现象，请先 `dotnet build -c Release -t:Rebuild`。
+
+## 许可
+
+开源免费、非商用演示用途。

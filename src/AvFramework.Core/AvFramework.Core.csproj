@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- 目标平台设为 windows：核心库使用了注册表、WindowsIdentity 等仅 Windows 可用的 API，
+         且本框架与界面均只面向 Windows。这样平台兼容性检查才是准确的。 -->
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>AvFramework.Core</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Signatures\signatures.sample.json" />
+  </ItemGroup>
+
+</Project>

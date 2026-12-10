@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <!-- 托盘图标依赖 WinForms 的 NotifyIcon -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>AvFramework.App</RootNamespace>
+    <AssemblyName>AvFramework.App</AssemblyName>
+
+    <!-- 桌面/开始菜单快捷方式显示的图标，以及 exe 自身图标 -->
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+
+    <!-- 快捷方式与任务栏上显示的友好名称 -->
+    <Product>AV Framework</Product>
+    <AssemblyTitle>AV Framework</AssemblyTitle>
+    <FileDescription>AV Framework · 开源杀毒框架演示</FileDescription>
+    <Company>AV Framework</Company>
+    <Version>1.1.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 托盘图标与运行时取用的图标资源 -->
+    <Resource Include="Assets\app.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AvFramework.Core\AvFramework.Core.csproj" />
+  </ItemGroup>
+
+</Project>

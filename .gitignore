@@ -1,0 +1,40 @@
+## 构建产物
+## 网页上传时 bin/obj 会带来上百个文件，极易触发「单次上传文件数超限」
+bin/
+obj/
+TestResults/
+
+## 运行期数据（自检 / 演示生成，不应入库）
+runtime-selftest/
+demo-sandbox/
+demo-realtime/
+demo-cancel/
+selftest-report.txt
+bench-report.txt
+
+## IDE / 工具目录
+.trae/
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+*.userprefs
+
+## 操作系统杂项
+Thumbs.db
+desktop.ini
+.DS_Store
+
+## 临时与备份文件
+*.tmp
+*.bak
+*.log
+~$*
+
+## 压缩包（如项目打包备份，不应入库）
+*.rar
+*.zip
+*.7z
+*.tar
+*.gz

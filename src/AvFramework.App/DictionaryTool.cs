@@ -1,0 +1,329 @@
+using System.IO;
+using System.Text;
+using AvFramework.Core;
+using AvFramework.Core.Models;
+using AvFramework.Core.Signatures;
+
+namespace AvFramework.App;
+
+/// <summary>
+/// 特征库命令行工具。提供不依赖界面的库管理与特征提取能力：
+///
+///   --db-stats                      显示特征库统计
+///   --db-import &lt;文件&gt;           导入规则（JSON / .yar 自动识别）
+///   --db-export &lt;文件&gt;           导出规则（按扩展名：.json 或 .yar）
+///   --db-whitelist &lt;路径&gt;       添加白名单（排除误报）
+///   --db-unwhitelist &lt;路径&gt;     移除白名单
+///   --db-list                       列出全部规则（含来源、标签）
+///   --extract &lt;样本&gt;             从样本提取特征并打印预览
+///   --extract-import &lt;样本&gt;      提取特征并直接导入特征库
+///   --eicar-test                    用 EICAR 公开测试样本验证检测链路（自动清理）
+/// </summary>
+internal static class DictionaryTool
+{
+    public static int Run(string[] args)
+    {
+        try
+        {
+            Console.OutputEncoding = Encoding.UTF8;
+        }
+        catch
+        {
+            // 无控制台时忽略
+        }
+
+        var dataRoot = GetArg(args, "--data-dir");
+        using var services = AvFrameworkServices.CreateDefault(dataRoot);
+
+        var db = services.Signatures.Database;
+        if (db is null)
+        {
+            Console.WriteLine("[失败] 当前特征库实现不支持库管理操作。");
+            return 1;
+        }
+
+        if (Has(args, "--db-stats"))
+        {
+            return ShowStats(db);
+        }
+
+        if (Has(args, "--db-list"))
+        {
+            return ListRules(db);
+        }
+
+        if (TryGetArg(args, "--db-import", out var importPath))
+        {
+            return Import(db, importPath);
+        }
+
+        if (TryGetArg(args, "--db-export", out var exportPath))
+        {
+            return Export(db, exportPath);
+        }
+
+        if (TryGetArg(args, "--db-whitelist", out var whitePath))
+        {
+            db.AddWhitelist(whitePath, "命令行添加");
+            Console.WriteLine("已加入白名单：" + whitePath);
+            return 0;
+        }
+
+        if (TryGetArg(args, "--db-unwhitelist", out var unwhitePath))
+        {
+            var removed = db.RemoveWhitelist(unwhitePath);
+            Console.WriteLine(removed ? "已移出白名单：" + unwhitePath : "白名单中没有该条目：" + unwhitePath);
+            return removed ? 0 : 1;
+        }
+
+        if (TryGetArg(args, "--extract", out var samplePath))
+        {
+            return ExtractPreview(db, samplePath);
+        }
+
+        if (TryGetArg(args, "--extract-import", out var extractImportPath))
+        {
+            return ExtractAndImport(db, extractImportPath);
+        }
+
+        if (Has(args, "--eicar-test"))
+        {
+            return EicarTest(services);
+        }
+
+        Console.WriteLine("用法：AvFramework.App.exe --db-stats | --db-list | --db-import <文件> | --db-export <文件>");
+        Console.WriteLine("                             | --db-whitelist <路径> | --db-unwhitelist <路径>");
+        Console.WriteLine("                             | --extract <样本> | --extract-import <样本> | --eicar-test");
+        return 2;
+    }
+
+    private static int ShowStats(SignatureDatabase db)
+    {
+        var stats = db.GetStatistics();
+        Console.WriteLine("特征库：" + db.FilePath);
+        Console.WriteLine($"版本：{db.Info.Version}，更新于 {db.Info.UpdatedAt:yyyy-MM-dd HH:mm:ss}（来源 {db.Info.UpdatedBy}）");
+        Console.WriteLine("说明：" + db.Info.Description);
+        Console.WriteLine(stats.Describe());
+
+        if (db.Whitelist.Count > 0)
+        {
+            Console.WriteLine();
+            Console.WriteLine($"白名单（{db.Whitelist.Count} 条）：");
+            foreach (var w in db.Whitelist)
+            {
+                Console.WriteLine($"  {w.Path}  {w.Reason}");
+            }
+        }
+
+        return 0;
+    }
+
+    private static int ListRules(SignatureDatabase db)
+    {
+        var rules = db.Rules;
+        Console.WriteLine($"{"ID",-42} {"类型",-12} {"级别",-9} {"来源",-14} 名称");
+        Console.WriteLine(new string('-', 120));
+        foreach (var r in rules.OrderBy(r => r.Kind).ThenBy(r => r.Id))
+        {
+            var id = r.Id.Length > 41 ? r.Id[..38] + "..." : r.Id;
+            var src = (r.Source ?? "").Length > 13 ? (r.Source ?? "")[..11] + ".." : r.Source ?? "";
+            Console.WriteLine($"{id,-42} {r.KindText,-12} {r.SeverityText,-9} {src,-14} {r.Name}");
+        }
+
+        Console.WriteLine();
+        Console.WriteLine($"共 {rules.Count} 条（启用 {rules.Count(r => r.Enabled)}）");
+        return 0;
+    }
+
+    private static int Import(SignatureDatabase db, string path)
+    {
+        if (!File.Exists(path))
+        {
+            Console.WriteLine("[失败] 文件不存在：" + path);
+            return 1;
+        }
+
+        var result = db.ImportFile(path);
+        Console.WriteLine($"导入 {Path.GetFileName(path)}：{result.Summary}");
+
+        foreach (var issue in result.Issues.Take(20))
+        {
+            Console.WriteLine("  " + issue);
+        }
+
+        foreach (var warning in result.Warnings.Take(20))
+        {
+            Console.WriteLine("  [警告] " + warning);
+        }
+
+        return result.Success ? 0 : 1;
+    }
+
+    private static int Export(SignatureDatabase db, string path)
+    {
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        var content = ext is ".yar" or ".yara" ? db.ExportYara() : db.ExportJson();
+
+        var dir = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        File.WriteAllText(path, content, new UTF8Encoding(false));
+        Console.WriteLine($"已导出到 {Path.GetFullPath(path)}（{content.Length} 字节）");
+        return 0;
+    }
+
+    private static int ExtractPreview(SignatureDatabase db, string samplePath)
+    {
+        if (!File.Exists(samplePath))
+        {
+            Console.WriteLine("[失败] 样本不存在：" + samplePath);
+            return 1;
+        }
+
+        var result = SignatureExtractor.Extract(samplePath);
+        Console.WriteLine("样本：" + result.FilePath);
+        Console.WriteLine($"大小：{result.FileSize} 字节，SHA-256：{result.Sha256}");
+        foreach (var note in result.Notes)
+        {
+            Console.WriteLine("  " + note);
+        }
+
+        Console.WriteLine();
+        Console.WriteLine($"提取到 {result.Rules.Count} 条规则（预览，未写入特征库）：");
+        foreach (var rule in result.Rules)
+        {
+            Console.WriteLine($"  [{rule.Kind}] {rule.Name}");
+            Console.WriteLine($"     {rule.PatternShort}");
+        }
+
+        Console.WriteLine();
+        Console.WriteLine("如需写入特征库，请使用 --extract-import <样本>");
+        return 0;
+    }
+
+    private static int ExtractAndImport(SignatureDatabase db, string samplePath)
+    {
+        if (!File.Exists(samplePath))
+        {
+            Console.WriteLine("[失败] 样本不存在：" + samplePath);
+            return 1;
+        }
+
+        var extraction = SignatureExtractor.Extract(samplePath);
+        var result = db.Import(
+            System.Text.Json.JsonSerializer.Serialize(extraction.Rules),
+            "extractor:" + Path.GetFileName(samplePath));
+
+        Console.WriteLine($"从 {Path.GetFileName(samplePath)} 提取 {extraction.Rules.Count} 条规则");
+        Console.WriteLine("导入结果：" + result.Summary);
+        return result.Success ? 0 : 1;
+    }
+
+    /// <summary>
+    /// 用 EICAR 标准测试字符串验证检测链路能真正命中。
+    ///
+    /// 关键点：Windows Defender 等系统杀软会在 EICAR 内容**落盘后立即拦截**
+    /// （连写入后读取都会抛 "文件包含病毒"）。因此这里：
+    ///   1. 纯粹在内存中对字节做规则匹配（不落盘，不会被拦截）——验证匹配引擎；
+    ///   2. 可选地尝试落盘扫描，若被系统杀软拦截，说明 EICAR 样本本身有效，属符合预期。
+    /// </summary>
+    private static int EicarTest(AvFrameworkServices services)
+    {
+        var sample = PublicTestSamples.BuildEicarBytes();
+        var rules = services.Signatures.Rules;
+
+        Console.WriteLine($"EICAR 标准测试字符串：{sample.Length} 字节（公开测试样本，非病毒）");
+
+        // 1) 内存验证：不写磁盘，直接走规则匹配。
+        var memoryHit = MatchInMemory(sample, rules);
+        Console.WriteLine(memoryHit is not null
+            ? $"[PASS] 匹配引擎在内存中命中：{memoryHit.RuleName}"
+            : "[FAIL] 匹配引擎未命中 EICAR 测试字符串");
+
+        // 2) 落盘验证（可能被系统杀软拦截，拦截本身也是正面信号）。
+        var tempDir = Path.Combine(Path.GetTempPath(), "avfw-eicar-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var path = PublicTestSamples.CreateEicarFile(tempDir, "eicar-test.txt");
+            Console.WriteLine("已生成 EICAR 文件：" + path);
+
+            if (PublicTestSamples.IsBlockedBySystemAntivirus(path))
+            {
+                Console.WriteLine("[INFO] 该文件已被系统杀软（如 Windows Defender）拦截——" +
+                                  "这恰好证明 EICAR 样本有效；检测结论以内存验证为准。");
+            }
+            else
+            {
+                var result = services.Scanner
+                    .ScanAsync(new ScanRequest
+                    {
+                        Kind = ScanTargetKind.File,
+                        Paths = new List<string> { path },
+                        ThreadCount = 1
+                    })
+                    .GetAwaiter()
+                    .GetResult();
+
+                var fileHit = result.Detections.Any(d => d.RuleId.StartsWith(PublicTestSamples.RuleIdPrefix));
+                Console.WriteLine(fileHit
+                    ? $"[PASS] 文件扫描命中：{result.Detections[0].RuleName}"
+                    : "[FAIL] 文件扫描未命中 EICAR");
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.WriteLine("[INFO] 写入/读取 EICAR 文件时被系统杀软拦截（符合预期）：" + ex.Message);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, true);
+                }
+            }
+            catch
+            {
+                // 清理失败不影响结果
+            }
+        }
+
+        return memoryHit is not null ? 0 : 1;
+    }
+
+    /// <summary>
+    /// 纯内存匹配：把字节写入内存流并复用同一套规则匹配逻辑，不触碰磁盘。
+    /// 直接用 <see cref="SignatureMatcher"/>（与流式匹配器语义一致的整块匹配实现）。
+    /// </summary>
+    private static Detection? MatchInMemory(byte[] sample, IReadOnlyList<SignatureRule> rules)
+    {
+        var sha256 = Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(sample)).ToLowerInvariant();
+        return SignatureMatcher.Match("<memory>", sample, sha256, rules, sample.Length);
+    }
+
+    private static bool Has(string[] args, string name) =>
+        args.Any(a => string.Equals(a, name, StringComparison.OrdinalIgnoreCase));
+
+    private static bool TryGetArg(string[] args, string name, out string value)
+    {
+        value = "";
+        for (var i = 0; i < args.Length - 1; i++)
+        {
+            if (string.Equals(args[i], name, StringComparison.OrdinalIgnoreCase))
+            {
+                value = args[i + 1];
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string? GetArg(string[] args, string name) =>
+        TryGetArg(args, name, out var v) ? v : null;
+}
