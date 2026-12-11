@@ -20,7 +20,11 @@
     <AssemblyTitle>AV Framework</AssemblyTitle>
     <FileDescription>AV Framework · 开源杀毒框架演示</FileDescription>
     <Company>AV Framework</Company>
-    <Version>1.1.0</Version>
+
+    <!-- 发布版本：与 GitHub tag v0.0.5 保持一致 -->
+    <Version>0.0.5</Version>
+    <AssemblyVersion>0.0.5.0</AssemblyVersion>
+    <FileVersion>0.0.5.0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>
