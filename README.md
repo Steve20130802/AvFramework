@@ -1,6 +1,6 @@
 # AV Framework
 
-**v0.0.5**
+**v0.0.6**
 
 一个 **C# / .NET 9 + WPF** 的开源杀毒软件**框架演示**（非商用）。它提供病毒扫描产品的完整骨架：
 多线程扫描引擎、可编辑特征库、隔离区、审计日志、实时防护接入口，并配有可自动化的单元测试与无界面自检。
@@ -23,10 +23,13 @@
 | 隔离区 | 移入时对副本做 XOR 混淆并删除原文件，支持还原（重名自动改名）与永久删除；`index.json` 持久化 |
 | 审计日志 | 按分类（scan / quarantine / realtime / system）写 JSONL 日志，内存保留最近 5000 条供界面查看 |
 | **自动防护** | 实时防护基于 `FileSystemWatcher`，**发现威胁默认自动隔离**（界面可关闭）；托盘常驻，点 X 最小化而不退出 |
+| **启发式评分** | 对特征库未命中的文件做静态结构评分（近似 QVM，但**规则加权、完全可解释**）：加壳节区、W+X 段、入口点异常、危险导入组合、脚本家族混淆 |
+| **云查杀（默认关闭）** | SHA-256 云端查证：VirusTotal（70+ 引擎，其中含 360 / 腾讯 / 火绒的判定）+ MalwareBazaar；多引擎共识判定、本地缓存、每分钟限频；**只发送哈希，不上传文件内容** |
+| **安静模式** | 告警合并 + 每小时限频 + 全屏/演示自动免打扰；"360 的强 + 火绒的静"里"安静"那一半 |
 | **低内存占用** | 扫描与实时分析均为**流式分块匹配**，内存占用**与文件大小无关**（200 MB 文件增量约 12 MB） |
 | **开机自启** | 两种方式可切换：当前用户 Run 键（免管理员）/ 计划任务（最高权限，需管理员）；自启后安静驻留托盘 |
-| 界面 | WPF 六页签：扫描、隔离区、日志、实时防护、特征库、启动与防护 |
-| 质量保障 | xUnit 单元测试 189 项 + 无界面端到端自检（`--selftest`）+ 内存基准（`--benchmark`） |
+| 界面 | WPF 七页签：扫描、隔离区、日志、实时防护、特征库、增强防护、启动与防护 |
+| 质量保障 | xUnit 单元测试 242 项 + 无界面端到端自检（`--selftest`）+ 内存基准（`--benchmark`） |
 | **快捷启动** | 双击 `run.bat` 一键启动（首次自动编译）；可在界面/命令行创建带盾牌图标的桌面与开始菜单快捷方式 |
 | **特征库工具链** | 导入/导出（JSON + YARA）、校验、去重、白名单、统计、版本管理、热重载 |
 | **YARA 支持** | 内置 YARA 子集解析器（无原生依赖）：文本/十六进制/正则字符串、`and`/`or`/`not`/括号、`all/any/N of them`、`($a*)`、`filesize` 比较 |
@@ -75,11 +78,11 @@ run.bat --install-shortcut   创建桌面 + 开始菜单快捷方式
 # 1. 构建（0 警告 0 错误）
 dotnet build AvFramework.sln -c Release
 
-# 2. 运行单元测试（189 项）
+# 2. 运行单元测试（242 项）
 dotnet test AvFramework.sln -c Release
 
-# 3. 无界面自检：生成演示样本 → 扫描 → 隔离 → 还原 → 删除 → 实时监听，
-#    结果写入 selftest-report.txt，退出码 0 表示通过
+# 3. 无界面自检：生成演示样本 → 扫描 → 隔离 → 还原 → 删除 → 实时监听
+#    + 启发式评分 / 通知合并 / 云查杀降级检查，结果写入 selftest-report.txt
 src\AvFramework.App\bin\Release\net9.0-windows\AvFramework.App.exe --selftest
 
 # 4. 打开图形界面
@@ -88,7 +91,16 @@ dotnet run --project src\AvFramework.App -c Release
 # 5. 内存基准：生成 200MB 文件（标记在末尾）并测量扫描峰值内存
 src\AvFramework.App\bin\Release\net9.0-windows\AvFramework.App.exe --benchmark --size-mb 200
 
-# 6. 检查脚本编码（.ps1 需 UTF-8 BOM、.bat 需纯 ASCII）
+# 6. 启发式评分（可加 --sensitivity Lenient|Balanced|Aggressive）
+src\AvFramework.App\bin\Release\net9.0-windows\AvFramework.App.exe --heuristic "C:\Windows\System32"
+
+# 7. 云端查证（需先在界面「增强防护」页填 API Key 并启用）
+src\AvFramework.App\bin\Release\net9.0-windows\AvFramework.App.exe --cloud-check <文件路径|SHA-256>
+
+# 8. 演示四种打扰级别下"6 条连续告警"的通知行为
+src\AvFramework.App\bin\Release\net9.0-windows\AvFramework.App.exe --notify-sim
+
+# 9. 检查脚本编码（.ps1 需 UTF-8 BOM、.bat 需纯 ASCII）
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\check-encoding.ps1
 ```
 
@@ -189,6 +201,76 @@ $exe = "src\AvFramework.App\bin\Release\net9.0-windows\AvFramework.App.exe"
 > 修改 `settings.json` 的 `AutoQuarantineOnlyInDemoDirs: false` 可解除限制——
 > 但用演示规则对真实目录自动隔离**会误伤你的文件**，不建议。
 
+## 增强防护：启发式 + 云查杀 + 安静模式
+
+这一块回答的是一个常见诉求：**既想要“360 那种查得宽”，又想要“火绒那种不烦人”**。
+
+先把边界说清楚（不吹）：
+
+| 想要的能力 | 本项目怎么做 | 做不到 / 不做的原因 |
+| --- | --- | --- |
+| 大病毒库 | 631 条社区 YARA 规则 + 可无限扩展的导入工具链 | 库的规模靠数据积累，不是代码能补的 |
+| 云查杀 | SHA-256 查询 VirusTotal / MalwareBazaar，多引擎共识 | **360 没有公开云查杀 API**。VT 聚合的引擎里**包含 360**，所以这是"拿到 360 判定结果"的唯一合法途径，而不是自建一个假 360 引擎 |
+| QVM 启发式 | 可解释的规则加权评分（PE 结构 + 危险导入组合 + 脚本混淆） | **没有训练模型**。真 QVM 是 ML，本项目只做能复核的规则评分，不冒充 |
+| 主动防御（写前拦截） | 用户态只能"写入后发现" | **需要内核 minifilter 驱动 + EV 签名**。不签名驱动装不进 x64 内核，写了也会蓝屏，所以这里明确不做 |
+| 安静 | 通知合并 / 限频 / 免打扰 / 默认只告警不处置 | 这一半可以完整做到 |
+
+### 三层分析器
+
+```
+签名匹配（YARA 子集，确定性命中）
+   └─ 未命中 → 启发式评分（结构可疑度，默认只告警）
+        └─ 仍未定论 → 云查杀（哈希查证，默认关闭）
+```
+
+三者都实现 `IFileAnalyzer`，由 `AvFrameworkServices` 装进同一条链，扫描与实时防护共用。
+
+### 启发式评分（`--heuristic`）
+
+评分 0-100，**每一项都给出证据**，默认阈值 55（可切宽松 72 / 严格 42）：
+
+| 类别 | 指标示例 |
+| --- | --- |
+| PE 结构 | 节区熵 ≥ 7.2、可写且可执行段、已知加壳器节区名、入口点不在代码段、尾部附加数据、内嵌第二个 PE |
+| 危险导入组合 | 进程注入（VirtualAllocEx + WriteProcessMemory + CreateRemoteThread）、下载并执行、键盘记录/截屏、令牌提权、反调试、加密+批量遍历文件 |
+| 脚本家族 | PowerShell（`-enc`、IEX、DownloadString、隐藏窗口、持久化）、VBS（WScript.Shell + XMLHTTP + ADODB.Stream）、批处理（certutil/bitsadmin/mshta、删卷影） |
+| 文件名 | 双扩展名伪装（`invoice.pdf.exe`）、Unicode 双向覆盖符（U+202E） |
+
+**安全默认**：启发式结论 `AutoQuarantineAllowed = false`，实时防护只告警、不自动移走文件。
+要让它自动处置必须在「增强防护」页显式勾选（会二次确认风险）。
+
+**误报控制（实测）**：
+
+- `C:\Windows\System32` 抽样 200 个系统文件：**0 个越阈值**
+- 真实 Electron 应用（Trae CN）200 个文件：**0 个越阈值**
+  （期间修掉一个真实误报：3.9MB 压缩包 `main.js` 因 `…iex(`、`downloadstring` 字符串巧合被误判 61 分
+  → 现在 **JS 家族不做字符级评分**，交给特征库，理由见下）
+- 混淆 PowerShell 释放器样本：86/100，命中 5 项证据
+
+> **JS 为什么不评分**：压缩后的 JS 单行可达几十万字符，`iex(`、`downloadstring` 必然作为普通标识符出现，
+> 字符级启发式在这个文件类型上误报率不可接受。宁可少报，不用噪音把用户逼去关防护。
+
+### 云查杀（`--cloud-check`，默认关闭）
+
+- **只发 SHA-256**：文件内容、文件名、路径都不外发；文档类扩展名默认不参与查证
+- **多引擎共识**：默认「≥3 个引擎判黑 且 ≥8 个引擎参与」才判恶意；**≥5 个引擎**才允许自动隔离
+- **本地缓存与限流**：缓存 7 天（未知样本 6 小时），每分钟最多 20 次查询，保护第三方配额
+- **失败不阻断**：断网 / 没 Key / 被限流只会返回"不可用"，本地两层照常工作
+- 两个服务商都需要自备 Key（VirusTotal 免费档即可，MalwareBazaar 需 abuse.ch Auth-Key）；
+  Key 明文存在本机 `settings.json` 中，UI 里已提示
+
+### 安静模式
+
+| 打扰级别 | 行为 |
+| --- | --- |
+| 静默 | 不弹任何通知，只写列表与日志 |
+| 安静（默认） | 8 秒窗口内合并成一条摘要；每小时最多 4 条；全屏游戏/演示/锁屏时延后到退出后再提示 |
+| 普通 | 高危立即弹，其余合并 |
+| 详细 | 逐条立即弹，不受每小时上限（排障用） |
+
+免打扰判断走 Windows 官方 `SHQueryUserNotificationState`（系统 toast 判断全屏用的也是它），
+不注入钩子、不读注册表。通知层与 UI 解耦，可单测（`--notify-sim` 可看四种级别的行为差异）。
+
 ## 项目结构
 
 ```
@@ -200,6 +282,10 @@ src/
     Scanning/                  IScanEngine + ScanEngine、IFileAnalyzer + SignatureFileAnalyzer
     Signatures/                ISignatureStore + JsonSignatureStore、SignatureMatcher
                                StreamingSignatureMatcher（流式分块匹配）、示例特征库
+    Heuristics/                HeuristicScanner（PE/导入/脚本家族评分）、HeuristicAnalyzer
+    Cloud/                     ICloudReputationProvider、VirusTotal / MalwareBazaar、
+                               CloudReputationService（共识+缓存+限流）、CloudFileAnalyzer
+    Notifications/             NotificationCenter（合并/限频/免打扰）、FocusState（全屏检测）
     Quarantine/                IQuarantineService + QuarantineService
     RealTime/                  IRealTimeProtection + FileSystemWatcherRealTimeProtection、RealTimeSettings
     Settings/                  AppSettings/AppSettingsStore、AutoStartManager（开机自启）
@@ -209,12 +295,12 @@ src/
     AvFrameworkServices.cs     组合根（唯一的装配入口）
   AvFramework.App/             WPF 界面（net9.0-windows）
     Assets/app.ico             应用图标（多分辨率，含 16px）
-    MainWindow.xaml(.cs)       六个页签 + 托盘
+    MainWindow.xaml(.cs)       七个页签 + 托盘
     SelfTest.cs                无界面自检
     Benchmark.cs               内存/性能基准
     ShortcutTargets.cs         解析快捷方式应指向的目标
 tests/
-  AvFramework.Core.Tests/      xUnit 测试（189 项）
+  AvFramework.Core.Tests/      xUnit 测试（242 项）
 tools/
   make-icon.py                 生成 app.ico
   check-encoding.ps1           校验 .ps1(BOM) 与 .bat(ASCII) 编码
@@ -234,7 +320,9 @@ tools/
 | 想做的事 | 怎么做 |
 | --- | --- |
 | 换特征库存储 | 实现 `ISignatureStore`，在 `AvFrameworkServices` 里替换 |
-| 加检测能力（YARA / 启发式 / 云查杀） | 实现 `IFileAnalyzer`，注册进 `ScanEngine` 的分析器列表 |
+| 加检测能力（启发式 / 云查杀） | 实现 `IFileAnalyzer`，注册进 `AvFrameworkServices.Analyzers`（现成实现见 `Heuristics/`、`Cloud/`） |
+| 接新的云服务商 | 实现 `ICloudReputationProvider`，在 `AvFrameworkServices.CreateCloudProviders` 里注册 |
+| 换通知策略 | 改 `NotificationCenter` / `NotificationOptions`，或用 `IFocusStateProvider` 换免打扰判定 |
 | 换日志落库 | 实现 `IAppLogger` |
 | 内核级实时拦截 | 实现 `IRealTimeProtection`（minifilter 驱动），上层事件模型不变 |
 
@@ -252,6 +340,13 @@ logs/                scan.log / quarantine.log / realtime.log / system.log
 ## 已知限制 / 安全说明
 
 - **无真实病毒库**：演示规则仅用于验证流程。
+- **没有主动防御（写前拦截）**：需要内核 minifilter 驱动与 EV 签名，本项目**有意不实现**——
+  未签名驱动在 x64 Windows 上无法加载，强行实现只会蓝屏。实时防护只能在写入**之后**发现。
+- **没有 360 私有云 / QVM 模型**：云查杀是借 VirusTotal 的多引擎共识（其中含 360 引擎的判定），
+  启发式是可解释的规则评分而不是机器学习模型。这两点在 README 里反复写明，避免误解。
+- **启发式默认不自动处置**：评分是统计判断，只会告警；允许自动隔离需要显式开启。
+- **云查杀默认关闭**：涉及把文件哈希发往外部服务，必须由用户显式开启并自备 API Key。
+- **JS 脚本不做启发式评分**：压缩包误报率不可接受，该类型交给特征库。
 - **隔离区混淆是演示级**：仅做 XOR 混淆，生产环境应使用 DPAPI/证书加密并做完整性校验。
 - **实时防护为纯用户态**：`FileSystemWatcher` 只能在写入**之后**发现威胁，无法阻断写入；
   真正“写到磁盘前拦截”需要文件系统微过滤驱动（minifilter）。
@@ -446,7 +541,21 @@ AvFramework.App.exe --db-remove-source <来源子串>  # 按来源批量移除
 
 ## 版本历史
 
-### v0.0.5（当前版本）
+### v0.0.6（当前版本）
+
+在 v0.0.5 的三层能力（签名 / 启发式 / 云）之上补齐"增强防护"，回答"360 的强 + 火绒的静"这一诉求：
+
+- **启发式评分引擎**：可解释的 0-100 分规则加权（PE 结构 / 危险导入组合 / 脚本家族 / 文件名），
+  默认只告警、不自动处置；JS 压缩包不做字符级评分以控制误报
+- **云查杀**：`ICloudReputationProvider` 扩展点 + VirusTotal（含 360 引擎投票）/ MalwareBazaar，
+  多引擎共识、本地缓存、每分钟限流、只发哈希；默认关闭
+- **安静模式**：告警合并 + 每小时限频 + 全屏/演示免打扰；`--notify-sim` 可演示四种级别
+- **分级隔离**：`Detection.AutoQuarantineAllowed` 让"确定性命中"才能自动处置，统计型判断只告警
+- **界面**：新增「增强防护」页签（第七页）
+- **质量保障**：单元测试 189 → **242 项**；自检新增 8 项增强引擎检查
+- **实测误报基线**：System32 200 文件 0 误报、真实 Electron 应用 200 文件 0 误报、混淆脚本 86 分命中
+
+### v0.0.5
 
 首个公开版本。主要能力：
 

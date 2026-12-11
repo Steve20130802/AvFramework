@@ -1,5 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using AvFramework.Core.Heuristics;
+using AvFramework.Core.Notifications;
 
 namespace AvFramework.Core.Settings;
 
@@ -52,6 +54,45 @@ public sealed class AppSettings
     /// <summary>同时进行的实时分析上限。</summary>
     public int MaxConcurrentAnalyzes { get; set; } = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
 
+    // ---------------- 启发式评分 ----------------
+
+    /// <summary>是否启用启发式评分引擎（近似 QVM 的可解释规则评分）。</summary>
+    public bool HeuristicsEnabled { get; set; } = true;
+
+    /// <summary>启发式灵敏度。</summary>
+    public HeuristicSensitivity HeuristicSensitivity { get; set; } = HeuristicSensitivity.Balanced;
+
+    /// <summary>启发式结论是否允许自动隔离。默认 false：统计型判断只告警。</summary>
+    public bool AutoQuarantineHeuristics { get; set; }
+
+    // ---------------- 云查杀 ----------------
+
+    /// <summary>是否启用云查杀。默认关闭：会把文件哈希发送到外部服务，必须由用户显式开启。</summary>
+    public bool CloudEnabled { get; set; }
+
+    /// <summary>VirusTotal API Key（留空则不启用该服务商）。</summary>
+    public string VirusTotalApiKey { get; set; } = "";
+
+    /// <summary>MalwareBazaar（abuse.ch）Auth-Key（留空则不启用该服务商）。</summary>
+    public string MalwareBazaarAuthKey { get; set; } = "";
+
+    /// <summary>云端判定为恶意所需的最少判黑引擎数。</summary>
+    public int CloudMinPositives { get; set; } = 3;
+
+    /// <summary>云端共识判黑后是否允许自动隔离（需同时满足更高的引擎数阈值）。</summary>
+    public bool CloudAutoQuarantine { get; set; } = true;
+
+    // ---------------- 安静模式 ----------------
+
+    /// <summary>通知打扰级别。</summary>
+    public NotificationVerbosity NotificationVerbosity { get; set; } = NotificationVerbosity.Quiet;
+
+    /// <summary>全屏游戏/演示时自动静音（告警延后）。</summary>
+    public bool SuppressNotificationsFullScreen { get; set; } = true;
+
+    /// <summary>每小时最多弹出的通知条数。</summary>
+    public int MaxNotificationsPerHour { get; set; } = 4;
+
     public AppSettings Clone() => new()
     {
         AutoQuarantine = AutoQuarantine,
@@ -60,12 +101,37 @@ public sealed class AppSettings
         AutoStart = AutoStart,
         StartRealTimeOnLaunch = StartRealTimeOnLaunch,
         RealTimePaths = new List<string>(RealTimePaths),
-        MaxConcurrentAnalyzes = MaxConcurrentAnalyzes
+        MaxConcurrentAnalyzes = MaxConcurrentAnalyzes,
+        HeuristicsEnabled = HeuristicsEnabled,
+        HeuristicSensitivity = HeuristicSensitivity,
+        AutoQuarantineHeuristics = AutoQuarantineHeuristics,
+        CloudEnabled = CloudEnabled,
+        VirusTotalApiKey = VirusTotalApiKey,
+        MalwareBazaarAuthKey = MalwareBazaarAuthKey,
+        CloudMinPositives = CloudMinPositives,
+        CloudAutoQuarantine = CloudAutoQuarantine,
+        NotificationVerbosity = NotificationVerbosity,
+        SuppressNotificationsFullScreen = SuppressNotificationsFullScreen,
+        MaxNotificationsPerHour = MaxNotificationsPerHour
     };
 
     public void Normalize()
     {
         MaxConcurrentAnalyzes = Math.Clamp(MaxConcurrentAnalyzes, 1, 64);
+        CloudMinPositives = Math.Clamp(CloudMinPositives, 1, 60);
+        MaxNotificationsPerHour = Math.Clamp(MaxNotificationsPerHour, 0, 240);
+        VirusTotalApiKey = (VirusTotalApiKey ?? "").Trim();
+        MalwareBazaarAuthKey = (MalwareBazaarAuthKey ?? "").Trim();
+        if (!Enum.IsDefined(typeof(HeuristicSensitivity), HeuristicSensitivity))
+        {
+            HeuristicSensitivity = HeuristicSensitivity.Balanced;
+        }
+
+        if (!Enum.IsDefined(typeof(NotificationVerbosity), NotificationVerbosity))
+        {
+            NotificationVerbosity = NotificationVerbosity.Quiet;
+        }
+
         RealTimePaths = (RealTimePaths ?? new List<string>())
             .Where(p => !string.IsNullOrWhiteSpace(p))
             .Distinct(StringComparer.OrdinalIgnoreCase)

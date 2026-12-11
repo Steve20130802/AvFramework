@@ -1,13 +1,16 @@
 using System.IO;
 using System.Text;
 using AvFramework.Core;
+using AvFramework.Core.Cloud;
+using AvFramework.Core.Heuristics;
 using AvFramework.Core.Models;
+using AvFramework.Core.Notifications;
 using AvFramework.Core.Signatures;
 
 namespace AvFramework.App;
 
 /// <summary>
-/// 特征库命令行工具。提供不依赖界面的库管理与特征提取能力：
+/// 特征库与增强引擎命令行工具。提供不依赖界面的库管理与检测能力：
 ///
 ///   --db-stats                      显示特征库统计
 ///   --db-import &lt;文件&gt;           导入规则（JSON / .yar 自动识别）
@@ -17,6 +20,10 @@ namespace AvFramework.App;
 ///   --db-list                       列出全部规则（含来源、标签）
 ///   --extract &lt;样本&gt;             从样本提取特征并打印预览
 ///   --extract-import &lt;样本&gt;      提取特征并直接导入特征库
+///   --scan &lt;路径&gt;                 扫描文件或目录
+///   --heuristic &lt;路径&gt;            启发式评分（可加 --sensitivity Lenient|Balanced|Aggressive）
+///   --cloud-check &lt;文件|哈希&gt;     云端查证（需先配置 API Key 并启用云查杀）
+///   --notify-sim                    演示四种打扰级别下的通知合并行为
 ///   --eicar-test                    用 EICAR 公开测试样本验证检测链路（自动清理）
 /// </summary>
 internal static class DictionaryTool
@@ -101,6 +108,21 @@ internal static class DictionaryTool
             return ScanPath(services, scanTarget);
         }
 
+        if (TryGetArg(args, "--heuristic", out var heuristicTarget))
+        {
+            return HeuristicReport(services, heuristicTarget, args);
+        }
+
+        if (TryGetArg(args, "--cloud-check", out var cloudTarget))
+        {
+            return CloudCheck(services, cloudTarget);
+        }
+
+        if (Has(args, "--notify-sim"))
+        {
+            return NotifySimulation(services);
+        }
+
         if (Has(args, "--eicar-test"))
         {
             return EicarTest(services);
@@ -109,6 +131,8 @@ internal static class DictionaryTool
         Console.WriteLine("用法：AvFramework.App.exe --db-stats | --db-list | --db-import <文件> | --db-export <文件>");
         Console.WriteLine("                             | --db-whitelist <路径> | --db-unwhitelist <路径>");
         Console.WriteLine("                             | --extract <样本> | --extract-import <样本> | --eicar-test");
+        Console.WriteLine("                             | --scan <路径> | --heuristic <路径> | --cloud-check <文件|哈希>");
+        Console.WriteLine("                             | --notify-sim");
         return 2;
     }
 
@@ -397,6 +421,181 @@ internal static class DictionaryTool
             System.Security.Cryptography.SHA256.HashData(sample)).ToLowerInvariant();
         return SignatureMatcher.Match("<memory>", sample, sha256, rules, sample.Length);
     }
+
+    /// <summary>
+    /// 启发式评分报告：打印可解释的分数与逐条证据。
+    /// 目录模式只打印可疑文件（超过 20 个文件时），避免刷屏。
+    /// </summary>
+    private static int HeuristicReport(AvFrameworkServices services, string target, string[] args)
+    {
+        var options = services.HeuristicOptions.Clone();
+        if (TryGetArg(args, "--sensitivity", out var raw) &&
+            Enum.TryParse<HeuristicSensitivity>(raw, true, out var sensitivity))
+        {
+            options.Sensitivity = sensitivity;
+        }
+
+        var files = new List<string>();
+        if (File.Exists(target))
+        {
+            files.Add(target);
+        }
+        else if (Directory.Exists(target))
+        {
+            files.AddRange(Directory.EnumerateFiles(target, "*", SearchOption.AllDirectories).Take(200));
+        }
+        else
+        {
+            Console.WriteLine("路径不存在：" + target);
+            return 1;
+        }
+
+        Console.WriteLine($"启发式评分：灵敏度 {options.Sensitivity}，告警阈值 {options.Threshold} 分，目标 {files.Count} 个文件");
+        Console.WriteLine();
+
+        var suspicious = 0;
+        foreach (var file in files)
+        {
+            var verdict = HeuristicScanner.AnalyzeFile(file, options);
+            if (verdict.IsSuspicious)
+            {
+                suspicious++;
+            }
+            else if (files.Count > 20)
+            {
+                continue;
+            }
+
+            var mark = verdict.IsSuspicious ? "[可疑]" : "[正常]";
+            var label = verdict.IsSuspicious ? file : Path.GetFileName(file);
+            Console.WriteLine($"{mark} {verdict.Score,3}/100  {verdict.FileType,-6} {label}");
+            if (verdict.IsSuspicious || files.Count <= 20)
+            {
+                foreach (var indicator in verdict.Indicators)
+                {
+                    Console.WriteLine($"          +{indicator.Weight,2}  {indicator.Description}" +
+                                      (string.IsNullOrEmpty(indicator.Evidence) ? "" : $"（{indicator.Evidence}）"));
+                }
+            }
+        }
+
+        Console.WriteLine();
+        Console.WriteLine($"结果：可疑 {suspicious} / {files.Count} 个文件（启发式结论仅告警，不自动处置）");
+        return 0;
+    }
+
+    /// <summary>云端查证单个文件或哈希，打印共识结论。</summary>
+    private static int CloudCheck(AvFrameworkServices services, string target)
+    {
+        if (!services.CloudOptions.Enabled)
+        {
+            Console.WriteLine("[跳过] 云查杀未启用。请在界面「增强防护 → 云查杀」中开启，并填写 API Key。");
+            return 1;
+        }
+
+        if (services.Cloud.Providers.Count == 0)
+        {
+            Console.WriteLine("[跳过] 没有可用的云端服务商（VirusTotal / MalwareBazaar 的 Key 都为空）。");
+            return 1;
+        }
+
+        CloudReputationResult result;
+        if (File.Exists(target))
+        {
+            Console.WriteLine($"文件：{target}（{new FileInfo(target).Length} 字节）");
+            result = services.Cloud.CheckFileAsync(target).GetAwaiter().GetResult();
+        }
+        else if (target.Length == 64 && target.All(Uri.IsHexDigit))
+        {
+            result = services.Cloud.CheckAsync(target).GetAwaiter().GetResult();
+        }
+        else
+        {
+            Console.WriteLine("既不是存在的文件，也不是 64 位十六进制 SHA-256：" + target);
+            return 1;
+        }
+
+        Console.WriteLine($"哈希：{result.Sha256}");
+        Console.WriteLine($"结论：{result.Status} — {result.Message}");
+        Console.WriteLine($"引擎：{result.RatioText}｜服务商：{string.Join(", ", result.Sources)}｜缓存命中：{(result.FromCache ? "是" : "否")}");
+        if (!string.IsNullOrWhiteSpace(result.ThreatName))
+        {
+            Console.WriteLine($"标签：{result.ThreatName}");
+        }
+
+        Console.WriteLine("隐私说明：本次只发送了文件哈希，未上传文件内容。");
+        return result.IsMalicious ? 1 : 0;
+    }
+
+    /// <summary>演示四种打扰级别下"6 条连续告警"的通知行为差异。</summary>
+    private static int NotifySimulation(AvFrameworkServices services)
+    {
+        var options = services.NotificationOptions;
+        var original = options.Clone();
+
+        Console.WriteLine("通知策略演示：连续 6 条告警在四种打扰级别下的表现");
+        Console.WriteLine("（限频设为 2 条/小时以展示压制效果，全屏免打扰在命令行中关闭）");
+        Console.WriteLine();
+
+        try
+        {
+            options.CoalesceWindowMs = 0;
+            options.MaxNotificationsPerHour = 2;
+            options.SuppressWhenFullScreen = false;
+
+            foreach (var verbosity in new[]
+                     {
+                         NotificationVerbosity.Silent,
+                         NotificationVerbosity.Quiet,
+                         NotificationVerbosity.Normal,
+                         NotificationVerbosity.Verbose
+                     })
+            {
+                services.Notifications.Reset();
+                options.Verbosity = verbosity;
+                Console.WriteLine($"== {verbosity} ==");
+
+                for (var i = 0; i < 6; i++)
+                {
+                    var detection = new Detection
+                    {
+                        FilePath = $@"C:\demo\threat{i}.exe",
+                        RuleName = "演示规则",
+                        RuleId = "DEMO-" + i,
+                        Severity = i == 0 ? ThreatSeverity.High : ThreatSeverity.Medium,
+                        Engine = "Signature"
+                    };
+
+                    var decision = services.Notifications.Decide(detection);
+                    if (decision.Batch is not null)
+                    {
+                        Console.WriteLine($"  立即提示：{decision.Batch.Title}｜{OneLine(decision.Batch.Text)}");
+                    }
+
+                    var due = services.Notifications.TryTakeDue();
+                    if (due is not null)
+                    {
+                        Console.WriteLine($"  合并提示：{due.Title}｜{OneLine(due.Text)}");
+                    }
+                }
+
+                Console.WriteLine($"  状态：{services.Notifications.DescribeState()}");
+                Console.WriteLine();
+            }
+        }
+        finally
+        {
+            options.Verbosity = original.Verbosity;
+            options.CoalesceWindowMs = original.CoalesceWindowMs;
+            options.MaxNotificationsPerHour = original.MaxNotificationsPerHour;
+            options.SuppressWhenFullScreen = original.SuppressWhenFullScreen;
+            services.Notifications.Reset();
+        }
+
+        return 0;
+    }
+
+    private static string OneLine(string text) => text.Replace("\r", " ").Replace("\n", " / ");
 
     private static bool Has(string[] args, string name) =>
         args.Any(a => string.Equals(a, name, StringComparison.OrdinalIgnoreCase));

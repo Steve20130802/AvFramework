@@ -46,5 +46,8 @@ public enum LogCategory
     Scan,
     Quarantine,
     RealTime,
-    System
+    System,
+
+    /// <summary>云查证（外部服务商查询记录）。</summary>
+    Cloud
 }

@@ -31,6 +31,25 @@ public sealed class Detection
     public long FileSize { get; set; }
     public DateTimeOffset DetectedAt { get; set; } = DateTimeOffset.Now;
 
+    /// <summary>
+    /// 产出这条结论的引擎名称：<c>Signature</c> / <c>Heuristic</c> / <c>Cloud</c>。
+    /// 不同引擎的可信度不同，自动隔离策略据此分级（见 <see cref="AutoQuarantineAllowed"/>）。
+    /// </summary>
+    public string Engine { get; set; } = "";
+
+    /// <summary>
+    /// 风险评分（0-100），目前只有启发式引擎会给出。签名命中为 null（100% 确定）。
+    /// </summary>
+    public int? RiskScore { get; set; }
+
+    /// <summary>
+    /// 该结论是否允许被实时防护**自动隔离**。
+    ///
+    /// 分级设计：确定性的签名命中与高置信度云端共识允许自动隔离；
+    /// 启发式评分默认只告警不隔离——统计型判断不适合直接处置用户文件。
+    /// </summary>
+    public bool AutoQuarantineAllowed { get; set; } = true;
+
     public string FileName => System.IO.Path.GetFileName(FilePath);
     public string SeverityText => Severity.ToString();
     public string DetectedAtText => DetectedAt.ToString("yyyy-MM-dd HH:mm:ss");

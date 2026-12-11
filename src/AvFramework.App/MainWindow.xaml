@@ -312,6 +312,147 @@
                     </Border>
                 </Grid>
             </TabItem>
+            <!-- ================= 增强防护 ================= -->
+            <TabItem Header="增强防护">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                              Padding="0,0,4,0">
+                    <Grid Margin="14">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <!-- 安静模式 -->
+                        <Border Grid.Row="0" Background="White" BorderBrush="#E2E8F0" BorderThickness="1"
+                                CornerRadius="8" Padding="16">
+                            <StackPanel>
+                                <TextBlock Text="安静模式（通知降噪）" FontWeight="SemiBold" FontSize="15"
+                                           Margin="0,0,0,10" />
+                                <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}"
+                                           Margin="0,0,0,10"
+                                           Text="实时防护在拷贝、编译、解压时可能连续报出几十条告警。这里用三层降噪：合并成一条摘要、每小时限频、全屏游戏/演示时自动静音。告警内容仍会完整写入日志与列表。" />
+
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                    <TextBlock Text="打扰级别：" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="NotificationVerbosityCombo" Width="230" Margin="6,0,20,0">
+                                        <ComboBoxItem Content="静默（完全不弹窗）" />
+                                        <ComboBoxItem Content="安静（合并 + 限频，推荐）" />
+                                        <ComboBoxItem Content="普通（高危立即提示）" />
+                                        <ComboBoxItem Content="详细（逐条提示）" />
+                                    </ComboBox>
+                                    <CheckBox x:Name="SuppressFullScreenCheck"
+                                              Content="全屏游戏/演示时自动静音" VerticalAlignment="Center" />
+                                </StackPanel>
+
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="每小时最多提示" VerticalAlignment="Center" />
+                                    <TextBox x:Name="MaxNotifyPerHourBox" Width="60" Margin="6,0,6,0" />
+                                    <TextBlock Text="条" VerticalAlignment="Center" Margin="0,0,20,0" />
+                                    <Button Content="保存并应用" Style="{StaticResource PrimaryButton}"
+                                            Click="ApplyEnhancementSettings_Click" />
+                                    <Button Content="测试通知" Click="TestNotification_Click" />
+                                </StackPanel>
+
+                                <TextBlock x:Name="NotificationStateText" Margin="0,10,0,0" TextWrapping="Wrap"
+                                           Foreground="#475569" Text="状态读取中…" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 启发式评分 -->
+                        <Border Grid.Row="1" Background="White" BorderBrush="#E2E8F0" BorderThickness="1"
+                                CornerRadius="8" Padding="16" Margin="0,12,0,0">
+                            <StackPanel>
+                                <TextBlock Text="启发式评分（近似 QVM，规则可解释）" FontWeight="SemiBold" FontSize="15"
+                                           Margin="0,0,0,10" />
+                                <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}"
+                                           Margin="0,0,0,10"
+                                           Text="对特征库未命中的文件做静态结构分析：加壳节区、可写可执行段、进程注入/下载执行等危险导入组合、脚本混淆。每个分数都能对应到具体证据。默认只告警、不自动处置——统计型判断不应直接移走用户文件。" />
+
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                    <CheckBox x:Name="HeuristicsEnabledCheck" Content="启用启发式评分"
+                                              VerticalAlignment="Center" Margin="0,0,20,0" />
+                                    <TextBlock Text="灵敏度：" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="HeuristicSensitivityCombo" Width="170" Margin="6,0,20,0">
+                                        <ComboBoxItem Content="宽松（少报）" />
+                                        <ComboBoxItem Content="平衡（推荐）" />
+                                        <ComboBoxItem Content="严格（多报）" />
+                                    </ComboBox>
+                                    <CheckBox x:Name="AutoQuarantineHeuristicsCheck"
+                                              Content="允许自动隔离启发式结论（不推荐）" VerticalAlignment="Center" />
+                                </StackPanel>
+
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Content="保存并应用" Style="{StaticResource PrimaryButton}"
+                                            Click="ApplyEnhancementSettings_Click" />
+                                    <TextBlock Text="命令行：AvFramework.App.exe --heuristic &lt;路径&gt;"
+                                               VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 云查杀 -->
+                        <Border Grid.Row="2" Background="White" BorderBrush="#E2E8F0" BorderThickness="1"
+                                CornerRadius="8" Padding="16" Margin="0,12,0,0">
+                            <StackPanel>
+                                <TextBlock Text="云查杀（多引擎共识）" FontWeight="SemiBold" FontSize="15"
+                                           Margin="0,0,0,10" />
+                                <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}"
+                                           Margin="0,0,0,10"
+                                           Text="隐私边界：只发送文件 SHA-256，不上传文件内容、文件名或路径。VirusTotal 聚合 70+ 引擎（其中包含 360、腾讯、火绒等引擎的判定），需要自备免费 API Key；MalwareBazaar 是 abuse.ch 的恶意样本库，需要 Auth-Key。两个都留空则云查杀不生效。API Key 以明文保存在本机 settings.json 中，请注意本机安全。" />
+
+                                <CheckBox x:Name="CloudEnabledCheck" Content="启用云查杀" Margin="0,0,0,10" />
+
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="VirusTotal API Key："
+                                               VerticalAlignment="Center" />
+                                    <PasswordBox x:Name="VirusTotalKeyBox" Grid.Row="0" Grid.Column="1"
+                                                 Margin="6,0,8,6" Padding="7,5" BorderBrush="#CBD5E1" />
+
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="MalwareBazaar Auth-Key："
+                                               VerticalAlignment="Center" />
+                                    <PasswordBox x:Name="MalwareBazaarKeyBox" Grid.Row="1" Grid.Column="1"
+                                                 Margin="6,0,8,6" Padding="7,5" BorderBrush="#CBD5E1" />
+
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="判定为恶意所需引擎数："
+                                               VerticalAlignment="Center" />
+                                    <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal">
+                                        <TextBox x:Name="CloudMinPositivesBox" Width="60" Margin="6,0,6,0" />
+                                        <TextBlock Text="个引擎判黑" VerticalAlignment="Center"
+                                                   Foreground="{StaticResource MutedBrush}" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <CheckBox x:Name="CloudAutoQuarantineCheck"
+                                          Content="云端共识判黑后允许自动隔离（需更高的引擎数阈值）"
+                                          Margin="0,0,0,10" />
+
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Content="保存并应用" Style="{StaticResource PrimaryButton}"
+                                            Click="ApplyEnhancementSettings_Click" />
+                                    <Button Content="测试云查杀" Click="TestCloud_Click" />
+                                    <TextBlock Text="命令行：--cloud-check &lt;文件|哈希&gt;" VerticalAlignment="Center"
+                                               Foreground="{StaticResource MutedBrush}" />
+                                </StackPanel>
+
+                                <TextBlock x:Name="CloudStatusText" Margin="0,10,0,0" TextWrapping="Wrap"
+                                           Foreground="#475569" Text="未测试" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </ScrollViewer>
+            </TabItem>
             <!-- ================= 启动与防护 ================= -->
             <TabItem Header="启动与防护">
                 <!-- 内容较多且随窗口高度变化，包一层 ScrollViewer 保证小窗口下也能访问到全部设置。 -->

@@ -250,9 +250,16 @@ public sealed class FileSystemWatcherRealTimeProtection : IRealTimeProtection
                     var quarantined = false;
                     if (autoQuarantine && _quarantine is not null)
                     {
+                        // 置信度门控：只有"确定性"结论（签名命中、高置信度云端共识）才允许自动处置。
+                        // 启发式评分默认只告警——统计型判断直接删/移文件等于把误报变成数据丢失。
+                        if (!detection.AutoQuarantineAllowed)
+                        {
+                            _logger?.Log(LogCategory.RealTime, "WARN",
+                                $"发现可疑文件（{detection.Engine} 引擎，置信度不足以自动处置），仅告警：{path}", path);
+                        }
                         // 安全保护：演示特征库不得对真实目录自动隔离。
                         // 只允许在受控目录内自动隔离；其他位置仅告警，由用户手动处理。
-                        if (!_settings.IsAutoQuarantineAllowed(path))
+                        else if (!_settings.IsAutoQuarantineAllowed(path))
                         {
                             _logger?.Log(LogCategory.RealTime, "WARN",
                                 $"发现威胁但不在受控目录内，已跳过自动隔离（仅告警）：{path}", path);

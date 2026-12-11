@@ -1,5 +1,8 @@
+using AvFramework.Core.Cloud;
+using AvFramework.Core.Heuristics;
 using AvFramework.Core.Logging;
 using AvFramework.Core.Models;
+using AvFramework.Core.Notifications;
 using AvFramework.Core.Quarantine;
 using AvFramework.Core.RealTime;
 using AvFramework.Core.Scanning;
@@ -9,7 +12,8 @@ using AvFramework.Core.Signatures;
 namespace AvFramework.Core;
 
 /// <summary>
-/// 默认服务装配：把配置、特征库、日志、隔离区、扫描引擎、实时防护、开机自启串起来。
+/// 默认服务装配：把配置、特征库、日志、隔离区、扫描引擎、实时防护、开机自启，
+/// 以及启发式 / 云查杀 / 通知策略串起来。
 /// 界面与自检都只依赖这里的组合根，便于后续替换实现（例如换成 SQLite 特征库）。
 /// </summary>
 public sealed class AvFrameworkServices : IDisposable
@@ -25,9 +29,30 @@ public sealed class AvFrameworkServices : IDisposable
     public IQuarantineService Quarantine { get; }
     public IScanEngine Scanner { get; }
     public IRealTimeProtection RealTime { get; }
+
+    /// <summary>启发式评分引擎参数（界面修改后立即生效）。</summary>
+    public HeuristicOptions HeuristicOptions { get; }
+
+    public HeuristicAnalyzer Heuristics { get; }
+
+    /// <summary>云查杀参数（界面修改后立即生效）。</summary>
+    public CloudConsensusOptions CloudOptions { get; }
+
+    public CloudReputationService Cloud { get; }
+
+    /// <summary>通知策略参数（界面修改后立即生效）。</summary>
+    public NotificationOptions NotificationOptions { get; }
+
+    public NotificationCenter Notifications { get; }
+
+    /// <summary>扫描与实时防护共用的分析器链：签名 → 启发式 → 云。</summary>
+    public IReadOnlyList<IFileAnalyzer> Analyzers { get; }
+
     /// <summary>获取开机自启管理器（仅 Windows 有意义）。</summary>
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public AutoStartManager AutoStart { get; }
+
+    private readonly HttpClient _cloudHttp;
 
     private AvFrameworkServices(
         AvFrameworkPaths paths,
@@ -38,7 +63,15 @@ public sealed class AvFrameworkServices : IDisposable
         IQuarantineService quarantine,
         IScanEngine scanner,
         IRealTimeProtection realTime,
-        AutoStartManager autoStart)
+        AutoStartManager autoStart,
+        HeuristicOptions heuristicOptions,
+        HeuristicAnalyzer heuristics,
+        CloudConsensusOptions cloudOptions,
+        CloudReputationService cloud,
+        NotificationOptions notificationOptions,
+        NotificationCenter notifications,
+        IReadOnlyList<IFileAnalyzer> analyzers,
+        HttpClient cloudHttp)
     {
         Paths = paths;
         SettingsStore = settingsStore;
@@ -49,6 +82,14 @@ public sealed class AvFrameworkServices : IDisposable
         Scanner = scanner;
         RealTime = realTime;
         AutoStart = autoStart;
+        HeuristicOptions = heuristicOptions;
+        Heuristics = heuristics;
+        CloudOptions = cloudOptions;
+        Cloud = cloud;
+        NotificationOptions = notificationOptions;
+        Notifications = notifications;
+        Analyzers = analyzers;
+        _cloudHttp = cloudHttp;
     }
 
     public static AvFrameworkServices CreateDefault(string? dataRoot = null, AutoStartManager? autoStart = null)
@@ -74,25 +115,115 @@ public sealed class AvFrameworkServices : IDisposable
         };
         realTimeSettings.Normalize();
 
+        // ---------------- 分析器链 ----------------
+        var heuristicOptions = new HeuristicOptions
+        {
+            Enabled = settings.HeuristicsEnabled,
+            Sensitivity = settings.HeuristicSensitivity,
+            AllowAutoQuarantine = settings.AutoQuarantineHeuristics
+        };
+        heuristicOptions.Normalize();
+        var heuristics = new HeuristicAnalyzer(heuristicOptions);
+
+        var cloudOptions = new CloudConsensusOptions
+        {
+            Enabled = settings.CloudEnabled,
+            MinPositives = settings.CloudMinPositives,
+            AllowAutoQuarantine = settings.CloudAutoQuarantine
+        };
+        cloudOptions.Normalize();
+
+        var cloudCache = new CloudCacheStore(
+            Path.Combine(paths.Root, "cloud-cache.json"),
+            cloudOptions.MaxCacheEntries);
+        cloudCache.Load();
+
+        var cloudHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(cloudOptions.TimeoutSeconds + 4) };
+        var cloud = new CloudReputationService(
+            CreateCloudProviders(cloudHttp, settings), cloudCache, cloudOptions, logger);
+        var cloudAnalyzer = new CloudFileAnalyzer(cloud);
+
+        var analyzers = new IFileAnalyzer[]
+        {
+            new SignatureFileAnalyzer(signatures),
+            heuristics,
+            cloudAnalyzer
+        };
+
         var quarantine = new QuarantineService(paths.QuarantineDirectory, logger);
-        var analyzer = new SignatureFileAnalyzer(signatures);
-        var scanner = new ScanEngine(new IFileAnalyzer[] { analyzer }, logger, signatures.Database);
-        var realTime = new FileSystemWatcherRealTimeProtection(
-            new IFileAnalyzer[] { analyzer }, quarantine, logger, realTimeSettings);
+        var scanner = new ScanEngine(analyzers, logger, signatures.Database);
+        var realTime = new FileSystemWatcherRealTimeProtection(analyzers, quarantine, logger, realTimeSettings);
+
+        var notificationOptions = new NotificationOptions
+        {
+            Verbosity = settings.NotificationVerbosity,
+            SuppressWhenFullScreen = settings.SuppressNotificationsFullScreen,
+            MaxNotificationsPerHour = settings.MaxNotificationsPerHour
+        };
+        notificationOptions.Normalize();
+        var notifications = new NotificationCenter(notificationOptions);
 
         logger.Log(LogCategory.System, "INFO",
             $"服务初始化完成：数据目录 {paths.Root}，特征规则 {signatures.Rules.Count} 条，" +
+            $"启发式={settings.HeuristicsEnabled}({settings.HeuristicSensitivity})，" +
+            $"云查杀={settings.CloudEnabled}({cloud.Providers.Count} 个服务商)，" +
+            $"通知={settings.NotificationVerbosity}，" +
             $"自动隔离={realTimeSettings.AutoQuarantine}，实时并发上限={realTimeSettings.MaxConcurrentAnalyzes}");
 
         return new AvFrameworkServices(
             paths, settingsStore, settings, signatures, logger, quarantine, scanner, realTime,
-            autoStart ?? new AutoStartManager());
+            autoStart ?? new AutoStartManager(),
+            heuristicOptions, heuristics,
+            cloudOptions, cloud,
+            notificationOptions, notifications,
+            analyzers, cloudHttp);
     }
 
-    /// <summary>持久化当前配置，并把防护相关设置同步到实时防护。</summary>
+    /// <summary>按当前 Key 组装云端服务商列表（Key 为空的服务商不启用）。</summary>
+    private static List<ICloudReputationProvider> CreateCloudProviders(HttpClient http, AppSettings settings)
+    {
+        var providers = new List<ICloudReputationProvider>();
+        if (!string.IsNullOrWhiteSpace(settings.VirusTotalApiKey))
+        {
+            providers.Add(new VirusTotalProvider(http, settings.VirusTotalApiKey));
+        }
+
+        if (!string.IsNullOrWhiteSpace(settings.MalwareBazaarAuthKey))
+        {
+            providers.Add(new MalwareBazaarProvider(http, settings.MalwareBazaarAuthKey));
+        }
+
+        return providers;
+    }
+
+    /// <summary>持久化当前配置，并把运行期参数同步到各引擎。</summary>
     public void SaveSettings()
     {
         SettingsStore.Save(Settings);
+        ApplySettings();
+    }
+
+    /// <summary>
+    /// 把 <see cref="Settings"/> 里的参数推给运行中的各引擎。
+    /// 参数对象是共享引用，因此界面改完立即生效，无需重启程序。
+    /// </summary>
+    public void ApplySettings()
+    {
+        HeuristicOptions.Enabled = Settings.HeuristicsEnabled;
+        HeuristicOptions.Sensitivity = Settings.HeuristicSensitivity;
+        HeuristicOptions.AllowAutoQuarantine = Settings.AutoQuarantineHeuristics;
+        HeuristicOptions.Normalize();
+
+        CloudOptions.Enabled = Settings.CloudEnabled;
+        CloudOptions.MinPositives = Settings.CloudMinPositives;
+        CloudOptions.AllowAutoQuarantine = Settings.CloudAutoQuarantine;
+        CloudOptions.Normalize();
+        Cloud.UpdateProviders(CreateCloudProviders(_cloudHttp, Settings));
+
+        NotificationOptions.Verbosity = Settings.NotificationVerbosity;
+        NotificationOptions.SuppressWhenFullScreen = Settings.SuppressNotificationsFullScreen;
+        NotificationOptions.MaxNotificationsPerHour = Settings.MaxNotificationsPerHour;
+        NotificationOptions.Normalize();
 
         RealTime.Settings.AutoQuarantine = Settings.AutoQuarantine;
         RealTime.Settings.MaxConcurrentAnalyzes = Settings.MaxConcurrentAnalyzes;
@@ -142,5 +273,10 @@ public sealed class AvFrameworkServices : IDisposable
         return new List<string> { Path.Combine(dataRoot, "demo") };
     }
 
-    public void Dispose() => RealTime.Dispose();
+    public void Dispose()
+    {
+        RealTime.Dispose();
+        Cloud.Dispose();
+        _cloudHttp.Dispose();
+    }
 }

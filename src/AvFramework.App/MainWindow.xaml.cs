@@ -5,8 +5,12 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Forms;
+using System.Windows.Threading;
 using AvFramework.Core;
+using AvFramework.Core.Cloud;
+using AvFramework.Core.Heuristics;
 using AvFramework.Core.Models;
+using AvFramework.Core.Notifications;
 using AvFramework.Core.RealTime;
 using AvFramework.Core.Settings;
 
@@ -31,6 +35,7 @@ public partial class MainWindow : Window
 
     private readonly bool _startHidden;
     private NotifyIcon? _trayIcon;
+    private DispatcherTimer? _notificationTimer;
 
     private CancellationTokenSource? _scanCts;
     private bool _realtimeSubscribed;
@@ -86,6 +91,7 @@ public partial class MainWindow : Window
         RefreshSignatures();
         UpdateStatusBar();
         LoadSettingsIntoUi();
+        StartNotificationTimer();
         CreateTrayIcon();
     }
 
@@ -105,6 +111,7 @@ public partial class MainWindow : Window
 
         UpdateAutoStartStatus(mode);
         UpdateRuntimeInfo();
+        LoadEnhancementSettingsIntoUi();
     }
 
     private void UpdateAutoStartStatus(AutoStartMode mode)
@@ -133,6 +140,10 @@ public partial class MainWindow : Window
             $"内存策略：扫描与实时分析均为流式分块匹配（64KB/块），内存占用不随文件大小增长\n" +
             $"实时分析并发上限：{_services.RealTime.Settings.MaxConcurrentAnalyzes}\n" +
             $"实时防护：{(_services.RealTime.IsRunning ? "运行中" : "未启动")}\n" +
+            $"启发式：{(_services.HeuristicOptions.Enabled ? "开启" : "关闭")}" +
+            $"（{_services.HeuristicOptions.Sensitivity}，阈值 {_services.HeuristicOptions.Threshold} 分）\n" +
+            $"云查杀：{(_services.CloudOptions.Enabled ? $"开启（{_services.Cloud.Providers.Count} 个服务商）" : "关闭")}\n" +
+            $"通知：{_services.NotificationOptions.Verbosity}，每小时上限 {_services.NotificationOptions.MaxNotificationsPerHour} 条\n" +
             $"特征规则：{_services.Signatures.Rules.Count} 条";
     }
 
@@ -353,10 +364,12 @@ public partial class MainWindow : Window
     private void StopRealtimeFromTray()
     {
         _services.RealTime.Stop();
+        _services.Notifications.Reset();
         StartRealtimeButton.IsEnabled = true;
         StopRealtimeButton.IsEnabled = false;
         RealtimeStatusText.Text = "已停止";
         UpdateRuntimeInfo();
+        UpdateNotificationState();
         RefreshLogs();
     }
 
@@ -788,10 +801,208 @@ public partial class MainWindow : Window
                     : "AV Framework · 发现威胁，请处理";
             }
 
+            // 通知策略：是否弹窗由 NotificationCenter 决定（合并/限频/免打扰），
+            // 但威胁内容无论如何都会进入上面的列表与日志。
+            var decision = _services.Notifications.Decide(e.Detection);
+            if (decision.Batch is not null)
+            {
+                ShowBalloon(decision.Batch);
+            }
+
             RefreshQuarantine();
             RefreshLogs();
             UpdateRuntimeInfo();
+            UpdateNotificationState();
         });
+    }
+
+    // ---------------- 增强防护（安静模式 / 启发式 / 云查杀） ----------------
+
+    private void LoadEnhancementSettingsIntoUi()
+    {
+        NotificationVerbosityCombo.SelectedIndex = _services.NotificationOptions.Verbosity switch
+        {
+            NotificationVerbosity.Silent => 0,
+            NotificationVerbosity.Quiet => 1,
+            NotificationVerbosity.Normal => 2,
+            _ => 3
+        };
+        SuppressFullScreenCheck.IsChecked = _services.NotificationOptions.SuppressWhenFullScreen;
+        MaxNotifyPerHourBox.Text = _services.NotificationOptions.MaxNotificationsPerHour.ToString();
+
+        HeuristicsEnabledCheck.IsChecked = _services.HeuristicOptions.Enabled;
+        HeuristicSensitivityCombo.SelectedIndex = _services.HeuristicOptions.Sensitivity switch
+        {
+            HeuristicSensitivity.Lenient => 0,
+            HeuristicSensitivity.Balanced => 1,
+            _ => 2
+        };
+        AutoQuarantineHeuristicsCheck.IsChecked = _services.HeuristicOptions.AllowAutoQuarantine;
+
+        CloudEnabledCheck.IsChecked = _services.CloudOptions.Enabled;
+        CloudMinPositivesBox.Text = _services.CloudOptions.MinPositives.ToString();
+        CloudAutoQuarantineCheck.IsChecked = _services.CloudOptions.AllowAutoQuarantine;
+        // PasswordBox 不会从绑定回显，这里显式填回（仅本机展示）。
+        VirusTotalKeyBox.Password = _services.Settings.VirusTotalApiKey;
+        MalwareBazaarKeyBox.Password = _services.Settings.MalwareBazaarAuthKey;
+
+        UpdateNotificationState();
+    }
+
+    private void UpdateNotificationState()
+    {
+        NotificationStateText.Text = _services.Notifications.DescribeState();
+    }
+
+    private void ApplyEnhancementSettings_Click(object sender, RoutedEventArgs e)
+    {
+        var settings = _services.Settings;
+
+        settings.NotificationVerbosity =
+            (NotificationVerbosity)Math.Clamp(NotificationVerbosityCombo.SelectedIndex, 0, 3);
+        settings.SuppressNotificationsFullScreen = SuppressFullScreenCheck.IsChecked == true;
+        if (int.TryParse(MaxNotifyPerHourBox.Text.Trim(), out var maxPerHour))
+        {
+            settings.MaxNotificationsPerHour = maxPerHour;
+        }
+
+        settings.HeuristicsEnabled = HeuristicsEnabledCheck.IsChecked == true;
+        settings.HeuristicSensitivity = HeuristicSensitivityCombo.SelectedIndex switch
+        {
+            0 => HeuristicSensitivity.Lenient,
+            2 => HeuristicSensitivity.Aggressive,
+            _ => HeuristicSensitivity.Balanced
+        };
+        settings.AutoQuarantineHeuristics = AutoQuarantineHeuristicsCheck.IsChecked == true;
+
+        settings.CloudEnabled = CloudEnabledCheck.IsChecked == true;
+        settings.VirusTotalApiKey = VirusTotalKeyBox.Password.Trim();
+        settings.MalwareBazaarAuthKey = MalwareBazaarKeyBox.Password.Trim();
+        if (int.TryParse(CloudMinPositivesBox.Text.Trim(), out var minPositives))
+        {
+            settings.CloudMinPositives = minPositives;
+        }
+
+        settings.CloudAutoQuarantine = CloudAutoQuarantineCheck.IsChecked == true;
+
+        try
+        {
+            _services.SaveSettings();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("配置保存失败：\n" + ex.Message, "增强防护",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        LoadEnhancementSettingsIntoUi();
+        UpdateRuntimeInfo();
+
+        var providerCount = _services.Cloud.Providers.Count;
+        CloudStatusText.Text = settings.CloudEnabled
+            ? providerCount > 0
+                ? $"已保存：云查杀开启，当前 {providerCount} 个云端服务商。"
+                : "已保存：云查杀已勾选，但没有任何 API Key，实际不会发起查询。"
+            : "已保存：云查杀关闭（不会向外部发送任何信息）。";
+
+        var warning = settings.AutoQuarantineHeuristics
+            ? "\n\n注意：已允许自动隔离启发式结论，误报会直接移走文件。除非你清楚在做什么，否则建议关闭。"
+            : "";
+
+        MessageBox.Show("增强防护设置已保存并立即生效。" + warning, "增强防护",
+            MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void TestNotification_Click(object sender, RoutedEventArgs e)
+    {
+        var demo = new Detection
+        {
+            FilePath = Path.Combine(Path.GetTempPath(), "demo-threat.exe"),
+            RuleId = "DEMO.NOTIFY",
+            RuleName = "通知演示（不是真实威胁）",
+            Severity = ThreatSeverity.High,
+            Description = "用于验证托盘通知是否正常显示",
+            Engine = "Demo",
+            AutoQuarantineAllowed = false
+        };
+
+        var decision = _services.Notifications.Decide(demo);
+        var batch = decision.Batch ?? new NotificationBatch { Items = new[] { demo } };
+        ShowBalloon(batch);
+        UpdateNotificationState();
+        StatusBarText.Text = "通知测试：" + decision.Reason;
+    }
+
+    private async void TestCloud_Click(object sender, RoutedEventArgs e)
+    {
+        // 空文件的 SHA-256：稳定、无害、云端大概率有记录的测试向量。
+        const string emptyFileSha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+        if (!_services.CloudOptions.Enabled)
+        {
+            CloudStatusText.Text = "云查杀未启用：先勾选「启用云查杀」并填写 API Key，再点“保存并应用”。";
+            return;
+        }
+
+        if (_services.Cloud.Providers.Count == 0)
+        {
+            CloudStatusText.Text = "没有可用服务商：VirusTotal / MalwareBazaar 的 Key 都为空。";
+            return;
+        }
+
+        CloudStatusText.Text = "正在查询（只发送哈希，不上传文件内容）…";
+        try
+        {
+            var result = await _services.Cloud.CheckAsync(emptyFileSha256);
+            CloudStatusText.Text =
+                $"测试完成：{result.Status}｜{result.Message}\n" +
+                $"哈希 {emptyFileSha256[..16]}…｜来源 {(result.Sources.Count == 0 ? "无" : string.Join(", ", result.Sources))}｜" +
+                $"缓存命中 {(result.FromCache ? "是" : "否")}";
+        }
+        catch (Exception ex)
+        {
+            CloudStatusText.Text = "测试失败：" + ex.Message;
+        }
+    }
+
+    private void StartNotificationTimer()
+    {
+        _notificationTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+        _notificationTimer.Tick += (_, _) =>
+        {
+            var batch = _services.Notifications.TryTakeDue();
+            if (batch is not null)
+            {
+                ShowBalloon(batch);
+            }
+
+            UpdateNotificationState();
+        };
+        _notificationTimer.Start();
+    }
+
+    private void ShowBalloon(NotificationBatch batch)
+    {
+        if (_trayIcon is null)
+        {
+            return;
+        }
+
+        var text = batch.Text;
+        if (text.Length > 250)
+        {
+            text = text[..250];
+        }
+
+        try
+        {
+            _trayIcon.ShowBalloonTip(5000, batch.Title, text, ToolTipIcon.Warning);
+        }
+        catch
+        {
+            // 气泡显示失败不影响检测与隔离。
+        }
     }
 
     // ---------------- 特征库 ----------------
@@ -955,6 +1166,8 @@ public partial class MainWindow : Window
         }
 
         _scanCts?.Cancel();
+        _notificationTimer?.Stop();
+        _notificationTimer = null;
         _services.Scanner.ProgressChanged -= OnScanProgress;
         if (_realtimeSubscribed)
         {

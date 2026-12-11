@@ -30,10 +30,13 @@ public partial class App : Application
             return;
         }
 
-        // 特征库工具模式（统计/导入/导出/白名单/特征提取/扫描/EICAR 测试）
+        // 特征库 / 增强引擎工具模式（统计/导入/导出/白名单/特征提取/扫描/启发式/云查证/通知演示/EICAR）
         if (e.Args.Any(a => a.StartsWith("--db-", StringComparison.OrdinalIgnoreCase)) ||
             e.Args.Any(a => a.StartsWith("--extract", StringComparison.OrdinalIgnoreCase)) ||
             e.Args.Any(a => a.StartsWith("--scan", StringComparison.OrdinalIgnoreCase)) ||
+            e.Args.Any(a => a.StartsWith("--heuristic", StringComparison.OrdinalIgnoreCase)) ||
+            e.Args.Any(a => a.StartsWith("--cloud-check", StringComparison.OrdinalIgnoreCase)) ||
+            e.Args.Any(a => a.StartsWith("--notify-sim", StringComparison.OrdinalIgnoreCase)) ||
             e.Args.Any(a => string.Equals(a, "--eicar-test", StringComparison.OrdinalIgnoreCase)))
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
