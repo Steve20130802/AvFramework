@@ -284,13 +284,15 @@ EICAR 这类**公开测试样本**足以验证“检测链路真的在工作”�
 实测 `antidebug` 规则仅凭字符串 `QueryInformationProcess` 就会把 `kernel32.dll` 判为威胁——
 这类规则用作病毒库只会制造噪音。
 
-**校准结果**（可作为验收基线）：
+**校准结果**（可作为验收基线；独立复核报告见 [docs/fp-verification-report.md](docs/fp-verification-report.md)）：
 
 | 检查 | 结果 |
 | --- | --- |
-| 25 个微软签名系统 DLL（kernel32/user32/gdi32/shell32/crypt32/ntdll/combase…） | **0 误报**，总耗时 7 秒 |
+| 12 个微软签名 System32 文件（kernel32/kernelbase/ntdll/user32/advapi32/shell32/ole32/gdi32/msvcrt/wininet/urlmon/crypt32） | **0 误报**，总耗时 27.7 秒 |
+| 25 个系统 DLL 一次性目录扫描 | **0 误报**，7.95 秒 |
 | 真实 China Chopper 载荷 `<?php @eval($_POST['password']);?>` | **检出**（`webshell_ChinaChopper_php`） |
-| 良性 `<?php echo "hello world"; ?>` | **不误报** |
+| Laudanum `shell.asp`、`12302.jsp`、caidao `ice.asp` 真实特征变体 | **全部检出** |
+| 良性 `benign.php/.asp/.jsp` | **不误报** |
 | EICAR 测试样本 | **检出** |
 
 校准中清除了 1 条自身就带误报的规则 `MSIETabularActivex`（CVE-2010-0805）：
