@@ -69,7 +69,7 @@ public static class SignatureMatcher
                         {
                             var text = Encoding.UTF8.GetString(data);
                             if (Regex.IsMatch(text, rule.Pattern, RegexOptions.CultureInvariant,
-                                    TimeSpan.FromMilliseconds(250)))
+                                    CompiledYaraRule.RegexTimeout))
                             {
                                 detail = "正则表达式命中";
                             }

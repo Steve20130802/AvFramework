@@ -86,6 +86,21 @@ internal static class DictionaryTool
             return ExtractAndImport(db, extractImportPath);
         }
 
+        if (TryGetArg(args, "--db-remove", out var removeId))
+        {
+            return RemoveRules(db, removeId);
+        }
+
+        if (TryGetArg(args, "--db-remove-source", out var removeSource))
+        {
+            return RemoveRulesBySource(db, removeSource);
+        }
+
+        if (TryGetArg(args, "--scan", out var scanTarget))
+        {
+            return ScanPath(services, scanTarget);
+        }
+
         if (Has(args, "--eicar-test"))
         {
             return EicarTest(services);
@@ -220,6 +235,83 @@ internal static class DictionaryTool
         Console.WriteLine($"从 {Path.GetFileName(samplePath)} 提取 {extraction.Rules.Count} 条规则");
         Console.WriteLine("导入结果：" + result.Summary);
         return result.Success ? 0 : 1;
+    }
+
+    /// <summary>按 ID 删除一条规则。</summary>
+    private static int RemoveRules(SignatureDatabase db, string id)
+    {
+        var removed = db.Remove(id);
+        Console.WriteLine(removed ? "已删除规则：" + id : "未找到规则：" + id);
+        return removed ? 0 : 1;
+    }
+
+    /// <summary>
+    /// 按来源子串批量删除规则（例如移除误报率高的类别）。
+    /// 用于清理"技术上正确、但用作病毒特征必然误报"的规则集。
+    /// </summary>
+    private static int RemoveRulesBySource(SignatureDatabase db, string sourceContains)
+    {
+        var targets = db.Rules
+            .Where(r => (r.Source ?? "").Contains(sourceContains, StringComparison.OrdinalIgnoreCase))
+            .Select(r => r.Id)
+            .ToList();
+
+        if (targets.Count == 0)
+        {
+            Console.WriteLine("没有来源包含该子串的规则：" + sourceContains);
+            return 1;
+        }
+
+        foreach (var id in targets)
+        {
+            db.Remove(id);
+        }
+
+        Console.WriteLine($"已按来源删除 {targets.Count} 条规则（来源包含 \"{sourceContains}\"）");
+        return 0;
+    }
+
+    /// <summary>扫描文件或目录，列出命中的规则。用于验证特征库的检出与误报情况。</summary>
+    private static int ScanPath(AvFrameworkServices services, string target)
+    {
+        if (!File.Exists(target) && !Directory.Exists(target))
+        {
+            Console.WriteLine("[失败] 路径不存在：" + target);
+            return 1;
+        }
+
+        var kind = File.Exists(target) ? ScanTargetKind.File : ScanTargetKind.Directory;
+        var result = services.Scanner
+            .ScanAsync(new ScanRequest
+            {
+                Kind = kind,
+                Paths = new List<string> { target },
+                ThreadCount = Math.Min(4, Environment.ProcessorCount)
+            })
+            .GetAwaiter()
+            .GetResult();
+
+        Console.WriteLine($"扫描 {target}");
+        Console.WriteLine($"文件 {result.FilesScanned}，威胁 {result.Detections.Count}，" +
+                          $"白名单放行 {result.FilesWhitelisted}，错误 {result.Errors}，" +
+                          $"耗时 {result.Duration.TotalSeconds:F2}s");
+
+        if (result.Detections.Count > 0)
+        {
+            Console.WriteLine();
+            Console.WriteLine("命中明细：");
+            foreach (var d in result.Detections.Take(50))
+            {
+                Console.WriteLine($"  {d.FileName}  <-  {d.RuleName}（{d.RuleId}）");
+            }
+
+            if (result.Detections.Count > 50)
+            {
+                Console.WriteLine($"  …共 {result.Detections.Count} 条");
+            }
+        }
+
+        return result.Detections.Count == 0 ? 0 : 1;
     }
 
     /// <summary>

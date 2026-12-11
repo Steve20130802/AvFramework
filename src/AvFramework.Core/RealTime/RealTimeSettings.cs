@@ -30,6 +30,60 @@ public sealed class RealTimeSettings
     /// <summary>允许自动隔离的目录白名单（绝对路径）。为空表示不允许任何自动隔离。</summary>
     public List<string> AllowedQuarantineRoots { get; set; } = new();
 
+    /// <summary>
+    /// 永不扫描/告警的目录（自身数据目录）。
+    ///
+    /// 关键修复：特征库文件 <c>signatures.json</c> 本身就包含演示规则字符串，
+    /// 若被实时防护监视，每次写入规则都会触发一次“发现威胁”，形成自我告警的死循环。
+    /// 因此数据目录（特征库、隔离区、日志）必须始终排除在监控之外。
+    /// </summary>
+    public List<string> ExcludedPaths { get; set; } = new();
+
+    /// <summary>返回 true 表示该路径应被忽略（位于排除目录内）。</summary>
+    public bool IsExcluded(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || ExcludedPaths.Count == 0)
+        {
+            return false;
+        }
+
+        string full;
+        try
+        {
+            full = Path.GetFullPath(filePath);
+        }
+        catch
+        {
+            return false;
+        }
+
+        foreach (var excluded in ExcludedPaths)
+        {
+            if (string.IsNullOrWhiteSpace(excluded))
+            {
+                continue;
+            }
+
+            string fullExcluded;
+            try
+            {
+                fullExcluded = Path.GetFullPath(excluded).TrimEnd(Path.DirectorySeparatorChar);
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (full.StartsWith(fullExcluded + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(full, fullExcluded, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>判断某路径是否允许被自动隔离。</summary>
     public bool IsAutoQuarantineAllowed(string filePath)
     {
@@ -87,7 +141,8 @@ public sealed class RealTimeSettings
         DebounceMs = DebounceMs,
         MaxDebounceEntries = MaxDebounceEntries,
         AutoQuarantineOnlyInAllowedRoots = AutoQuarantineOnlyInAllowedRoots,
-        AllowedQuarantineRoots = new List<string>(AllowedQuarantineRoots)
+        AllowedQuarantineRoots = new List<string>(AllowedQuarantineRoots),
+        ExcludedPaths = new List<string>(ExcludedPaths)
     };
 
     /// <summary>把来自配置的值收敛到安全范围，避免非法配置导致 0 并发或无限缓存。</summary>

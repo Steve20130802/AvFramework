@@ -68,7 +68,9 @@ public sealed class AvFrameworkServices : IDisposable
             AutoQuarantine = settings.AutoQuarantine,
             MaxConcurrentAnalyzes = settings.MaxConcurrentAnalyzes,
             AutoQuarantineOnlyInAllowedRoots = settings.AutoQuarantineOnlyInDemoDirs,
-            AllowedQuarantineRoots = ResolveDemoRoots(settings, paths.Root)
+            AllowedQuarantineRoots = ResolveDemoRoots(settings, paths.Root),
+            // 自身数据目录永不告警：特征库文件内含演示规则字符串，监视它会自我告警成环。
+            ExcludedPaths = new List<string> { paths.Root }
         };
         realTimeSettings.Normalize();
 
@@ -96,6 +98,7 @@ public sealed class AvFrameworkServices : IDisposable
         RealTime.Settings.MaxConcurrentAnalyzes = Settings.MaxConcurrentAnalyzes;
         RealTime.Settings.AutoQuarantineOnlyInAllowedRoots = Settings.AutoQuarantineOnlyInDemoDirs;
         RealTime.Settings.AllowedQuarantineRoots = ResolveDemoRoots(Settings);
+        RealTime.Settings.ExcludedPaths = new List<string> { Paths.Root };
         RealTime.Settings.Normalize();
     }
 

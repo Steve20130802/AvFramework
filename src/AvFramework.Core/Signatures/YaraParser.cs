@@ -37,6 +37,13 @@ public sealed class YaraString
 
     /// <summary>全部可选匹配形态（ascii / wide 可同时出现）。</summary>
     public IReadOnlyList<byte[]> Variants { get; init; } = Array.Empty<byte[]>();
+
+    /// <summary>
+    /// 该字符串使用了本实现**不支持**的构造（如十六进制跳转 [n-m]、交替 (A|B)、
+    /// 半字节通配 9?、xor 修饰符）。非空表示必须拒绝整条规则，
+    /// 否则这些构造会被静默丢弃而造成漏检或误报。
+    /// </summary>
+    public List<string> Unsupported { get; set; } = new();
 }
 
 public enum YaraStringKind
@@ -109,6 +116,68 @@ public static class YaraParser
         }
 
         return new ParseResult(rules, warnings);
+    }
+
+    /// <summary>
+    /// 列出这条 YARA 规则中**本实现无法正确处理**的构造。
+    ///
+    /// 为什么必须显式拒绝而不是"尽力而为"：条件求值器遇到不认识的语法会保守返回 false，
+    /// 于是规则会"导入成功但永远不命中"——表面上库里有这条规则，实际上完全失效。
+    /// 这种静默失效比直接报错危险得多，因此导入期必须把它们识别出来并拒绝。
+    /// </summary>
+    public static List<string> FindUnsupportedFeatures(YaraRule rule)
+    {
+        var list = new List<string>();
+
+        foreach (var s in rule.Strings)
+        {
+            foreach (var u in s.Unsupported)
+            {
+                if (!list.Contains(u))
+                {
+                    list.Add(u);
+                }
+            }
+        }
+
+        var condition = rule.Condition ?? "";
+
+        // 模块引用（pe./elf./math. 等）
+        if (Regex.IsMatch(condition, @"\b(pe|elf|math|hash|magic|dotnet)\s*\.", RegexOptions.IgnoreCase))
+        {
+            list.Add("模块引用（如 pe.*）");
+        }
+
+        // 读文件内容的内建函数
+        if (Regex.IsMatch(condition, @"\b(uint8|uint16|uint32|int8|int16|int32)\s*\(", RegexOptions.IgnoreCase))
+        {
+            list.Add("内建函数 uintN()/intN()");
+        }
+
+        // 入口点
+        if (Regex.IsMatch(condition, @"\bentrypoint\b", RegexOptions.IgnoreCase))
+        {
+            list.Add("entrypoint");
+        }
+
+        // 字符串偏移/计数/定点匹配：@a、#a、$a at
+        if (Regex.IsMatch(condition, @"[@#]\s*[A-Za-z0-9_]"))
+        {
+            list.Add("字符串偏移/计数（@a、#a）");
+        }
+
+        if (Regex.IsMatch(condition, @"\$(?:[A-Za-z0-9_]*)\s+at\b", RegexOptions.IgnoreCase))
+        {
+            list.Add("定点匹配（$a at ...）");
+        }
+
+        // for 循环
+        if (Regex.IsMatch(condition, @"\bfor\b", RegexOptions.IgnoreCase))
+        {
+            list.Add("for 循环");
+        }
+
+        return list;
     }
 
     /// <summary>把解析后的 YARA 规则转成本框架的特征规则。</summary>
@@ -226,6 +295,20 @@ public static class YaraParser
             var ascii = mods.Contains("ascii") || !wide; // 未显式指定时默认 ascii
             var fullword = mods.Contains("fullword");
 
+            // 本实现无法正确支持的修饰符：必须让规则被拒绝，
+            // 否则会按明文匹配一个经过 xor 编码的样本，造成漏检。
+            var unsupportedMods = new List<string>();
+            if (mods.Contains("xor"))
+            {
+                unsupportedMods.Add("xor 修饰符");
+            }
+
+            // 十六进制串的 fullword 需要字节级边界检查，本实现未支持。
+            if (fullword && raw.StartsWith('{'))
+            {
+                unsupportedMods.Add("十六进制字符串的 fullword 修饰符");
+            }
+
             YaraString? parsed = null;
 
             if (raw.StartsWith('"'))
@@ -233,12 +316,17 @@ public static class YaraParser
                 var textValue = UnescapeString(raw);
                 if (fullword)
                 {
-                    // 用正则边界近似 fullword，避免构建更复杂的匹配器。
+                    // YARA 的 fullword 语义：前后都不能是**字母数字**（文档未包含下划线）。
+                    //
+                    // 这里原先用 \b（单词边界）近似，会漏检**首尾是标点**的签名——
+                    // 而 webshell 规则绝大多数正是这种形态（如 "<?php"、"eval("、"$_POST["），
+                    // 因为 \b 要求相邻字符是单词字符，标点边界不成立，导致这些规则永远不命中。
+                    // 正确做法是用否定环视精确表达"前后不是字母数字"。
                     parsed = new YaraString
                     {
                         Identifier = id,
                         Kind = YaraStringKind.Regex,
-                        Text = $@"\b{Regex.Escape(textValue)}\b",
+                        Text = $@"(?<![A-Za-z0-9]){Regex.Escape(textValue)}(?![A-Za-z0-9])",
                         NoCase = noCase
                     };
                 }
@@ -281,18 +369,39 @@ public static class YaraParser
             }
             else if (raw.StartsWith('/'))
             {
+                var regexSource = raw.Substring(1, raw.Length - 2);
+
+                // 正则字符串同样要应用 fullword 修饰符。
+                // 此前完全忽略了它——这正是 "Big_Numbers" 一类规则在 gdi32.dll 上
+                // 把长串十六进制字符中间截取 20 位而误报的根因。
+                var unsupportedRegex = new List<string>();
+                if (fullword)
+                {
+                    if (regexSource.Contains('^') || regexSource.Contains('$'))
+                    {
+                        // 含锚点时再包一层环视会改变原语义，无法安全近似。
+                        unsupportedRegex.Add("正则 fullword 与 ^/$ 锚点组合");
+                    }
+                    else
+                    {
+                        regexSource = $@"(?<![A-Za-z0-9])(?:{regexSource})(?![A-Za-z0-9])";
+                    }
+                }
+
                 parsed = new YaraString
                 {
                     Identifier = id,
                     Kind = YaraStringKind.Regex,
-                    Text = raw.Substring(1, raw.Length - 2),
-                    NoCase = noCase
+                    Text = regexSource,
+                    NoCase = noCase,
+                    Unsupported = unsupportedRegex
                 };
             }
             else if (raw.StartsWith('{'))
             {
                 var hexContent = raw.Substring(1, raw.Length - 2);
-                var (bytes, wildcards) = ParseHexString(hexContent);
+                var unsupportedHex = new List<string>();
+                var (bytes, wildcards) = ParseHexString(hexContent, unsupportedHex);
                 if (bytes.Length == 0)
                 {
                     warnings.Add($"规则 {ruleName} 的 {id} 十六进制无效，已忽略。");
@@ -305,12 +414,21 @@ public static class YaraParser
                     Kind = YaraStringKind.Hex,
                     Bytes = bytes,
                     Wildcards = wildcards,
-                    Variants = new List<byte[]> { bytes }
+                    Variants = new List<byte[]> { bytes },
+                    Unsupported = unsupportedHex.Concat(unsupportedMods).ToList()
                 };
             }
 
             if (parsed is not null)
             {
+                foreach (var u in unsupportedMods)
+                {
+                    if (!parsed.Unsupported.Contains(u))
+                    {
+                        parsed.Unsupported.Add(u);
+                    }
+                }
+
                 yield return parsed;
             }
         }
@@ -350,8 +468,15 @@ public static class YaraParser
         }
     }
 
-    /// <summary>解析十六进制串：AA BB CC、?? 通配、A? 半字节通配。</summary>
-    private static (byte[] Bytes, bool[] Wildcards) ParseHexString(string content)
+    /// <summary>
+    /// 解析十六进制串：AA BB CC、?? 通配。
+    ///
+    /// 本实现**不支持**跳转 [n-m]、交替 (A|B|C)、半字节通配 9? / ?9。
+    /// 这些构造无法用"连续字节 + 全字节通配"表达，若静默跳过会造成
+    /// 字节序列被拼接错位——既漏检真实样本，也可能在无关文件上误报。
+    /// 因此这里把它们记入 <paramref name="unsupported"/>，由调用方拒绝整条规则。
+    /// </summary>
+    private static (byte[] Bytes, bool[] Wildcards) ParseHexString(string content, List<string> unsupported)
     {
         var tokens = content.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         var bytes = new List<byte>();
@@ -359,9 +484,15 @@ public static class YaraParser
 
         foreach (var token in tokens)
         {
-            if (token.Contains('['))
+            if (token.Contains('[') || token.Contains(']'))
             {
-                // 跳转语法 [n-m]：用 0 填充并标记通配，长度取上限的近似（简化为 0 长度跳过）。
+                unsupported.Add("十六进制跳转 [n-m]");
+                continue;
+            }
+
+            if (token.Contains('(') || token.Contains(')') || token.Contains('|'))
+            {
+                unsupported.Add("十六进制交替 (A|B)");
                 continue;
             }
 
@@ -377,6 +508,19 @@ public static class YaraParser
                     bytes.Add(Convert.ToByte(token, 16));
                     wildcards.Add(false);
                 }
+                else if (token.Contains('?'))
+                {
+                    // 9? / ?9：半字节通配，本实现无法用整字节掩码表达。
+                    unsupported.Add("半字节通配 " + token);
+                }
+                else
+                {
+                    unsupported.Add("无法识别的十六进制记号 " + token);
+                }
+            }
+            else if (token.Length > 2 && token.Contains('?'))
+            {
+                unsupported.Add("半字节通配 " + token);
             }
         }
 

@@ -157,6 +157,20 @@ public static class SignatureValidator
                 {
                     issues.Add(new RuleIssue(id, "YARA：" + warning, false));
                 }
+
+                // 关键：使用了本实现不支持的构造时必须**拒绝**，不能入库。
+                // 否则规则会"导入成功但永远不命中"（条件求值器保守返回 false），
+                // 表面上库里有这条规则、实际完全失效——这是最危险的静默失败。
+                foreach (var yaraRule in parse.Rules)
+                {
+                    var unsupported = YaraParser.FindUnsupportedFeatures(yaraRule);
+                    if (unsupported.Count > 0)
+                    {
+                        issues.Add(new RuleIssue(id,
+                            "YARA 使用了不支持的构造，已拒绝（否则会静默失效）：" +
+                            string.Join("、", unsupported.Distinct()), true));
+                    }
+                }
                 break;
         }
 

@@ -30,9 +30,10 @@ public partial class App : Application
             return;
         }
 
-        // 特征库工具模式（统计/导入/导出/白名单/特征提取/EICAR 测试）
+        // 特征库工具模式（统计/导入/导出/白名单/特征提取/扫描/EICAR 测试）
         if (e.Args.Any(a => a.StartsWith("--db-", StringComparison.OrdinalIgnoreCase)) ||
             e.Args.Any(a => a.StartsWith("--extract", StringComparison.OrdinalIgnoreCase)) ||
+            e.Args.Any(a => a.StartsWith("--scan", StringComparison.OrdinalIgnoreCase)) ||
             e.Args.Any(a => string.Equals(a, "--eicar-test", StringComparison.OrdinalIgnoreCase)))
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;

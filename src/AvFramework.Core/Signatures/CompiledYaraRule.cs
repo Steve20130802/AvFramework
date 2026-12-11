@@ -73,21 +73,71 @@ public sealed class PatternHitTracker
 /// <summary>一条 YARA 规则编译后的匹配器：负责喂数据并在最后求值 condition。</summary>
 public sealed class CompiledYaraRule
 {
+    /// <summary>
+    /// 单个正则的匹配超时。二进制数据容易触发灾难性回溯，
+    /// 超时必须足够短，否则上百个正则同时超时会让一次扫描卡到不可用。
+    /// </summary>
+    public static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(25);
+
     private readonly YaraRule _rule;
-    private readonly PatternHitTracker _tracker = new();
     private readonly List<(string Id, System.Text.RegularExpressions.Regex Regex)> _regexes = new();
+
+    /// <summary>编译后收集的字面字节模式（模板不可变部分）。</summary>
+    private readonly List<(string Id, byte[] Pattern)> _patterns = new();
 
     public SignatureRule Signature { get; }
     public YaraRule Rule => _rule;
 
-    /// <summary>用于计算分块重叠长度的最长字面模式。</summary>
-    public int LongestPatternLength => _tracker.LongestPatternLength;
+    /// <summary>模板中最长字面模式的长度（用于计算分块重叠，与扫描状态无关）。</summary>
+    public int LongestPatternLength { get; private set; }
+
+    /// <summary>该规则包含的正则表达式数量（诊断/性能分析用）。</summary>
+    public int RegexCount => _regexes.Count;
+
+    /// <summary>该规则包含的字面字节模式数量（诊断/性能分析用）。</summary>
+    public int PatternCount => _patterns.Count;
 
     private CompiledYaraRule(SignatureRule signature, YaraRule rule)
     {
         Signature = signature;
         _rule = rule;
     }
+
+    /// <summary>
+    /// 编译缓存：YARA 解析与正则构造的代价很高（数百条规则时是毫秒到秒级）。
+    /// 规则在扫描期间不变，必须**只编译一次**并跨文件复用，否则每扫一个文件都重新解析
+    /// 全部规则，性能会随规则数线性崩溃（实测 803 条规则时单文件扫描数分钟无响应）。
+    ///
+    /// 键为规则 ID + 内容指纹，规则内容变化后会自然失效。
+    /// </summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CompiledYaraRule?> Cache = new();
+
+    /// <summary>带缓存的编译入口。返回的实例可跨文件复用（命中状态见 <see cref="NewSession"/>）。</summary>
+    public static CompiledYaraRule? CompileCached(SignatureRule signature)
+    {
+        var key = signature.Id + "\u0001" + signature.DedupKey;
+        return Cache.GetOrAdd(key, _ => Compile(signature));
+    }
+
+    /// <summary>清空编译缓存（特征库重载后调用）。</summary>
+    public static void ClearCache() => Cache.Clear();
+
+    /// <summary>当前缓存条目数（用于诊断）。</summary>
+    public static int CacheCount => Cache.Count;
+
+    /// <summary>
+    /// 为**一次文件扫描**创建独立的匹配会话。
+    /// 缓存中的 CompiledYaraRule 是可复用的不可变模板；命中状态必须挂在会话上，
+    /// 否则并发/连续扫描会互相污染（上一个文件的命中被当成这个文件的命中）。
+    /// </summary>
+    public YaraMatchSession NewSession() => new(this);
+
+    /// <summary>模板内部暴露：所有字面字节模式（供会话初始化）。</summary>
+    internal IReadOnlyList<(string Id, byte[] Pattern)> Patterns => _patterns;
+
+    internal IReadOnlyList<(string Id, System.Text.RegularExpressions.Regex Regex)> Regexes => _regexes;
+
+    internal YaraRule Template => _rule;
 
     /// <summary>编译一条 YARA 规则；无法编译（无可用字符串等）时返回 null。</summary>
     public static CompiledYaraRule? Compile(SignatureRule signature, List<string>? warnings = null)
@@ -114,8 +164,11 @@ public sealed class CompiledYaraRule
                     {
                         options |= System.Text.RegularExpressions.RegexOptions.IgnoreCase;
                     }
+                    // 超时必须短：二进制数据极易触发正则灾难性回溯。
+                    // 实测 971 个正则 × 250ms 超时 ≈ 243 秒，会让单次扫描卡到不可用；
+                    // 缩短到 25ms 后即使全部超时也只有约 24 秒，且绝大多数正则本身很快。
                     compiled._regexes.Add((s.Identifier,
-                        new System.Text.RegularExpressions.Regex(s.Text, options, TimeSpan.FromMilliseconds(250))));
+                        new System.Text.RegularExpressions.Regex(s.Text, options, RegexTimeout)));
                 }
                 catch (ArgumentException ex)
                 {
@@ -135,7 +188,7 @@ public sealed class CompiledYaraRule
                         compiled._regexes.Add((s.Identifier,
                             new System.Text.RegularExpressions.Regex(pattern,
                                 System.Text.RegularExpressions.RegexOptions.Singleline,
-                                TimeSpan.FromMilliseconds(250))));
+                                RegexTimeout)));
                         continue; // 已用正则处理，跳过字面字节
                     }
                     catch (ArgumentException)
@@ -147,7 +200,11 @@ public sealed class CompiledYaraRule
 
             foreach (var variant in s.Variants.Count > 0 ? s.Variants : new List<byte[]> { s.Bytes })
             {
-                compiled._tracker.Add(s.Identifier, variant);
+                compiled._patterns.Add((s.Identifier, variant));
+                if (variant.Length > compiled.LongestPatternLength)
+                {
+                    compiled.LongestPatternLength = variant.Length;
+                }
             }
         }
 
@@ -173,36 +230,4 @@ public sealed class CompiledYaraRule
 
         return sb.ToString();
     }
-
-    public void FeedChunk(ReadOnlySpan<byte> chunk) => _tracker.Feed(chunk);
-
-    /// <summary>是否需要整份文本（存在正则字符串时）。</summary>
-    public bool NeedsFullText => _regexes.Count > 0;
-
-    /// <summary>用完整文本补做正则匹配（仅当 NeedsFullText）。</summary>
-    public void FeedFullText(string text)
-    {
-        foreach (var (id, regex) in _regexes)
-        {
-            if (_tracker.Hits.TryGetValue(id, out var hit) && hit)
-            {
-                continue;
-            }
-
-            try
-            {
-                if (regex.IsMatch(text))
-                {
-                    _tracker.SetHit(id);
-                }
-            }
-            catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
-            {
-                // 超时按不命中处理
-            }
-        }
-    }
-    /// <summary>求值 condition，返回是否命中。</summary>
-    public bool Matches(long fileSize) =>
-        YaraConditionEvaluator.Evaluate(_rule.Condition, _tracker.Hits, new YaraScanContext(fileSize));
 }

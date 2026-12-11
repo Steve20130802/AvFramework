@@ -16,7 +16,13 @@ public static class StreamingSignatureMatcher
     /// <summary>默认分块大小。64KB 在顺序 I/O 上已接近最优，且内存开销很小。</summary>
     public const int DefaultChunkSize = 64 * 1024;
 
-    /// <summary>正则规则无法在二进制流上安全跨块匹配，仅对不超过该大小的文件启用。</summary>
+    /// <summary>
+    /// 正则规则（含 YARA 的正则字符串）只对不超过此大小的文件启用。
+    ///
+    /// 原因：正则匹配需要把整个文件读成文本，并把每个正则跑一遍全文；
+    /// 导入社区规则后单文件可能有近千个正则，对超大文件的开销无法接受。
+    /// 真实的 webshell / 文档类威胁样本通常远小于此阈值。
+    /// </summary>
     public const int MaxRegexFileSize = 8 * 1024 * 1024;
 
     /// <summary>
@@ -55,7 +61,8 @@ public static class StreamingSignatureMatcher
         var hexPatterns = new List<(SignatureRule Rule, byte[] Pattern)>();
         var hashRules = new Dictionary<string, SignatureRule>(StringComparer.OrdinalIgnoreCase);
         var regexRules = new List<SignatureRule>();
-        var yaraRules = new List<CompiledYaraRule>();
+        var yaraTemplates = new List<CompiledYaraRule>();
+        var yaraCandidates = new List<SignatureRule>();
 
         foreach (var rule in active)
         {
@@ -87,31 +94,57 @@ public static class StreamingSignatureMatcher
                 case SignatureKind.Yara:
                     if (fileSize <= MaxRegexFileSize)
                     {
-                        var compiled = CompiledYaraRule.Compile(rule);
-                        if (compiled is not null)
-                        {
-                            yaraRules.Add(compiled);
-                        }
+                        yaraCandidates.Add(rule);
                     }
                     break;
             }
         }
 
+        // YARA 编译是 CPU 密集型（解析 + 构造正则），且各规则彼此独立。
+        // 实测 803 条规则串行编译约 14 秒，会成为每次扫描的固定开销，
+        // 因此这里并行编译；编译结果进入进程级缓存，后续文件直接命中缓存。
+        if (yaraCandidates.Count > 0)
+        {
+            var compiled = new CompiledYaraRule?[yaraCandidates.Count];
+            if (yaraCandidates.Count == 1)
+            {
+                compiled[0] = CompiledYaraRule.CompileCached(yaraCandidates[0]);
+            }
+            else
+            {
+                Parallel.For(0, yaraCandidates.Count, i =>
+                {
+                    compiled[i] = CompiledYaraRule.CompileCached(yaraCandidates[i]);
+                });
+            }
+
+            foreach (var c in compiled)
+            {
+                if (c is not null)
+                {
+                    yaraTemplates.Add(c);
+                }
+            }
+        }
+
+        // 会话承载本次文件扫描的可变命中状态；模板（解析+正则）跨文件缓存复用。
+        var yaraSessions = yaraTemplates.Select(t => t.NewSession()).ToList();
+
         var hashNeeded = hashRules.Count > 0;
         if (!hashNeeded && textPatterns.Count == 0 && hexPatterns.Count == 0 &&
-            regexRules.Count == 0 && yaraRules.Count == 0)
+            regexRules.Count == 0 && yaraSessions.Count == 0)
         {
             return null;
         }
 
         // YARA 规则里的正则字符串也需要完整文本。
-        var needsFullText = regexRules.Count > 0 || yaraRules.Any(y => y.NeedsFullText);
+        var needsFullText = regexRules.Count > 0 || yaraSessions.Any(y => y.NeedsFullText);
 
         // 重叠长度必须覆盖最长模式，否则跨块边界的模式会漏检。
         // 正则路径要把整个文件拼成字符串，不参与流式分块，故不计入重叠。
         var maxPatternLength = textPatterns.Select(p => p.Pattern.Length)
             .Concat(hexPatterns.Select(p => p.Pattern.Length))
-            .Concat(yaraRules.Select(y => y.LongestPatternLength))
+            .Concat(yaraTemplates.Select(y => y.LongestPatternLength))
             .DefaultIfEmpty(0)
             .Max();
         var overlap = Math.Max(0, maxPatternLength - 1);
@@ -213,9 +246,9 @@ public static class StreamingSignatureMatcher
                 }
 
                 // YARA：按块累积字符串命中（含跨块重叠区），condition 在读完后再求值。
-                if (yaraRules.Count > 0)
+                if (yaraSessions.Count > 0)
                 {
-                    foreach (var yara in yaraRules)
+                    foreach (var yara in yaraSessions)
                     {
                         yara.FeedChunk(span);
                     }
@@ -252,7 +285,7 @@ public static class StreamingSignatureMatcher
                     {
                         if (System.Text.RegularExpressions.Regex.IsMatch(text, rule.Pattern,
                                 System.Text.RegularExpressions.RegexOptions.CultureInvariant,
-                                TimeSpan.FromMilliseconds(250)))
+                                CompiledYaraRule.RegexTimeout))
                         {
                             hitRegexRuleId = rule.Id;
                             break;
@@ -270,13 +303,13 @@ public static class StreamingSignatureMatcher
             }
 
             // YARA：先补做正则字符串匹配，再逐条求值 condition。
-            if (yaraRules.Count > 0)
+            if (yaraSessions.Count > 0)
             {
                 if (regexBuffer is not null)
                 {
                     var fullText = System.Text.Encoding.UTF8.GetString(
                         regexBuffer.GetBuffer(), 0, (int)regexBuffer.Length);
-                    foreach (var yara in yaraRules)
+                    foreach (var yara in yaraSessions)
                     {
                         if (yara.NeedsFullText)
                         {
@@ -285,11 +318,11 @@ public static class StreamingSignatureMatcher
                     }
                 }
 
-                foreach (var yara in yaraRules)
+                foreach (var yara in yaraSessions)
                 {
                     if (yara.Matches(fileSize))
                     {
-                        hitYaraRuleId = yara.Signature.Id;
+                        hitYaraRuleId = yara.Template.Signature.Id;
                         break;
                     }
                 }

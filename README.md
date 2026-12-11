@@ -21,7 +21,7 @@
 | **低内存占用** | 扫描与实时分析均为**流式分块匹配**，内存占用**与文件大小无关**（200 MB 文件增量约 12 MB） |
 | **开机自启** | 两种方式可切换：当前用户 Run 键（免管理员）/ 计划任务（最高权限，需管理员）；自启后安静驻留托盘 |
 | 界面 | WPF 六页签：扫描、隔离区、日志、实时防护、特征库、启动与防护 |
-| 质量保障 | xUnit 单元测试 169 项 + 无界面端到端自检（`--selftest`）+ 内存基准（`--benchmark`） |
+| 质量保障 | xUnit 单元测试 189 项 + 无界面端到端自检（`--selftest`）+ 内存基准（`--benchmark`） |
 | **快捷启动** | 双击 `run.bat` 一键启动（首次自动编译）；可在界面/命令行创建带盾牌图标的桌面与开始菜单快捷方式 |
 | **特征库工具链** | 导入/导出（JSON + YARA）、校验、去重、白名单、统计、版本管理、热重载 |
 | **YARA 支持** | 内置 YARA 子集解析器（无原生依赖）：文本/十六进制/正则字符串、`and`/`or`/`not`/括号、`all/any/N of them`、`($a*)`、`filesize` 比较 |
@@ -70,7 +70,7 @@ run.bat --install-shortcut   创建桌面 + 开始菜单快捷方式
 # 1. 构建（0 警告 0 错误）
 dotnet build AvFramework.sln -c Release
 
-# 2. 运行单元测试（169 项）
+# 2. 运行单元测试（189 项）
 dotnet test AvFramework.sln -c Release
 
 # 3. 无界面自检：生成演示样本 → 扫描 → 隔离 → 还原 → 删除 → 实时监听，
@@ -209,7 +209,7 @@ src/
     Benchmark.cs               内存/性能基准
     ShortcutTargets.cs         解析快捷方式应指向的目标
 tests/
-  AvFramework.Core.Tests/      xUnit 测试（169 项）
+  AvFramework.Core.Tests/      xUnit 测试（189 项）
 tools/
   make-icon.py                 生成 app.ico
   check-encoding.ps1           校验 .ps1(BOM) 与 .bat(ASCII) 编码
@@ -269,7 +269,87 @@ EICAR 这类**公开测试样本**足以验证“检测链路真的在工作”�
 
 这正是行业里“引擎/框架”与“病毒库内容”分工的做法：框架负责能力，库负责数据。
 
+### 当前特征库内容（631 条）
+
+库已用**公开社区规则**填充，全部来自 [Yara-Rules/rules](https://github.com/Yara-Rules/rules)：
+
+| 类别 | 内容 | 是否入库 |
+| --- | --- | --- |
+| `webshells` | 已知 webshell 特征（China Chopper、Laudanum、THOR 等） | ✅ |
+| `cve_rules` | 已知漏洞利用特征（CVE-2017-11882、CVE-2018-4878 等） | ✅ |
+| `crypto` | 加密算法常量（AES/Salsa20/SipHash…） | ❌ **能力特征**，任何用加密的程序都会命中 |
+| `antidebug_antivm` | 反调试 API 名称 | ❌ **能力特征**，系统 DLL 必然误报 |
+
+**为什么剔除后两类**：它们描述的是"程序具备某种能力"，而不是"文件是恶意的"。
+实测 `antidebug` 规则仅凭字符串 `QueryInformationProcess` 就会把 `kernel32.dll` 判为威胁——
+这类规则用作病毒库只会制造噪音。
+
+**校准结果**（可作为验收基线）：
+
+| 检查 | 结果 |
+| --- | --- |
+| 25 个微软签名系统 DLL（kernel32/user32/gdi32/shell32/crypt32/ntdll/combase…） | **0 误报**，总耗时 7 秒 |
+| 真实 China Chopper 载荷 `<?php @eval($_POST['password']);?>` | **检出**（`webshell_ChinaChopper_php`） |
+| 良性 `<?php echo "hello world"; ?>` | **不误报** |
+| EICAR 测试样本 | **检出** |
+
+校准中清除了 1 条自身就带误报的规则 `MSIETabularActivex`（CVE-2010-0805）：
+它把通用词 `"true"` 当作独立特征，导致 6/25 个系统 DLL 被误判。
+
+### 重新获取并更新规则
+
+规则集不随仓库分发（避免体积膨胀与来源变动），按需下载后导入即可：
+
+```powershell
+# 导入单个规则文件或整个目录下的 .yar
+AvFramework.App.exe --db-import path\to\rules.yar
+AvFramework.App.exe --db-stats          # 查看统计
+AvFramework.App.exe --scan <文件或目录>  # 用当前库扫描，验证检出/误报
+AvFramework.App.exe --db-remove <规则ID> # 移除单条规则
+AvFramework.App.exe --db-remove-source <来源子串>  # 按来源批量移除
+```
+
 ## 相对初版的修复
+
+### `--scan` 命令行参数从未生效（诊断陷阱）
+
+`DictionaryTool` 里实现了 `--scan`，但 `App.OnStartup` 的参数分发**没有把它接进去**，
+于是 `--scan` 落到默认的 GUI 分支——命令行调用会弹出一个窗口并"挂住"。
+
+这个 bug 极具误导性：我因此把"GUI 挂住"误判为"扫描性能问题"，并基于错误前提改了正则阈值。
+修复后才测出真实性能（单文件约 1.5–3 秒，25 个大 DLL 约 7 秒）。
+
+**教训**：命令行入口必须有测试或至少一次端到端冒烟验证，否则"实现了但没接上"很难发现。
+
+### YARA 规则每个文件都重新编译（真实性能缺陷）
+
+`CompiledYaraRule.Compile` 在 `MatchFile` 内按文件调用，803 条规则**每扫一个文件就重新解析一遍**
+（含构造 971 个正则对象），实测单文件 14.5 秒。
+
+修复：进程级编译缓存 + 并行编译，并把**可变命中状态**拆到 `YaraMatchSession`，
+避免缓存实例在多文件/并发间互相污染。单文件降至约 1.9 秒，之后近乎为 0。
+
+### `fullword` 修饰符用 `\b` 近似，导致大量漏检与误报
+
+`\b`（单词边界）与 YARA 的 fullword 语义（"前后都不是字母数字"）不等价：
+
+- 首尾是**标点**的签名（webshell 规则的典型形态，如 `"<?php"`、`"eval("`）**永远不命中**；
+- 后接字母时反而可能命中（误报）。
+
+修复：改用 `(?<![A-Za-z0-9])…(?![A-Za-z0-9])`，并**补上正则字符串的 fullword**——
+此前该修饰符被完全忽略，正是 `gdi32.dll` 被 `/[0-9a-fA-F]{20}/` 在长十六进制串中间截取而误报的根因。
+
+### YARA 不支持构造被静默入库（最危险的失败模式）
+
+条件求值器遇到不认识的语法会"保守返回 false"，于是规则**导入成功但永远不命中**——
+库里显示有几百条规则，实际大量失效，且没有任何提示。
+
+修复：导入期显式识别并**拒绝**这些构造，并在报告中给出原因：
+十六进制跳转 `[n-m]`、交替 `(A|B)`、半字节通配 `9?`、`xor`、十六进制 fullword、
+`pe.*` 等模块引用、`uint16()`/`entrypoint`、`@a`/`#a`、`$a at`、`for` 循环。
+
+## 相对初版的修复（早期）
+
 
 ### 自动防护曾误隔离真实文件（严重）
 

@@ -135,7 +135,19 @@ public sealed class FileSystemWatcherRealTimeProtection : IRealTimeProtection
 
     private void OnFileEvent(string path)
     {
-        if (!IsRunning || string.IsNullOrEmpty(path) || !ShouldProcess(path))
+        if (!IsRunning || string.IsNullOrEmpty(path))
+        {
+            return;
+        }
+
+        // 自身数据目录（特征库/隔离区/日志）必须排除：
+        // 特征库文件本身包含演示规则字符串，监视它会导致"写入规则→发现威胁"的自我告警循环。
+        if (_settings.IsExcluded(path))
+        {
+            return;
+        }
+
+        if (!ShouldProcess(path))
         {
             return;
         }
