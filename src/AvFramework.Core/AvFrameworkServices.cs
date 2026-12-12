@@ -1,3 +1,4 @@
+using AvFramework.Core.Analysis;
 using AvFramework.Core.Cloud;
 using AvFramework.Core.Guard;
 using AvFramework.Core.Heuristics;
@@ -9,6 +10,7 @@ using AvFramework.Core.RealTime;
 using AvFramework.Core.Scanning;
 using AvFramework.Core.Settings;
 using AvFramework.Core.Signatures;
+using AvFramework.Core.Updates;
 
 namespace AvFramework.Core;
 
@@ -58,6 +60,12 @@ public sealed class AvFrameworkServices : IDisposable
     /// <summary>U 盘扫描完成（仅告警，不自动隔离）。</summary>
     public event EventHandler<UsbScanCompletedEventArgs>? UsbScanCompleted;
 
+    /// <summary>资源管理器右键菜单集成。</summary>
+    public ShellIntegration Shell { get; }
+
+    /// <summary>单文件深度分析（类型识别 + 特征库 + 启发式 + 可选云端）。</summary>
+    public FileAnalysisService Analysis { get; }
+
     /// <summary>获取开机自启管理器（仅 Windows 有意义）。</summary>
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public AutoStartManager AutoStart { get; }
@@ -83,7 +91,9 @@ public sealed class AvFrameworkServices : IDisposable
         IReadOnlyList<IFileAnalyzer> analyzers,
         HttpClient cloudHttp,
         GuardService guard,
-        UsbDriveWatcher usb)
+        UsbDriveWatcher usb,
+        ShellIntegration shell,
+        FileAnalysisService analysis)
     {
         Paths = paths;
         SettingsStore = settingsStore;
@@ -104,6 +114,8 @@ public sealed class AvFrameworkServices : IDisposable
         _cloudHttp = cloudHttp;
         Guard = guard;
         Usb = usb;
+        Shell = shell;
+        Analysis = analysis;
 
         if (Settings.MonitorUsb)
         {
@@ -188,6 +200,8 @@ public sealed class AvFrameworkServices : IDisposable
             new GuardStatsStore(Path.Combine(paths.Root, "guard-stats.json")),
             TimeSpan.FromDays(settings.GuardDigestDays));
         var usb = new UsbDriveWatcher();
+        var shell = new ShellIntegration();
+        var analysis = new FileAnalysisService(signatures, heuristicOptions, cloud);
 
         logger.Log(LogCategory.System, "INFO",
             $"服务初始化完成：数据目录 {paths.Root}，特征规则 {signatures.Rules.Count} 条，" +
@@ -204,7 +218,65 @@ public sealed class AvFrameworkServices : IDisposable
             cloudOptions, cloud,
             notificationOptions, notifications,
             analyzers, cloudHttp,
-            guard, usb);
+            guard, usb, shell, analysis);
+    }
+
+    /// <summary>当前程序版本（用于更新检查）。</summary>
+    public Version CurrentVersion =>
+        System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version ?? new Version(0, 0, 0);
+
+    /// <summary>把文件加入白名单（误报放行）。</summary>
+    public bool WhitelistPath(string filePath, string reason = "用户误报放行")
+    {
+        var database = Signatures.Database;
+        if (database is null || string.IsNullOrWhiteSpace(filePath))
+        {
+            return false;
+        }
+
+        database.AddWhitelist(filePath, reason);
+        Logger.Log(LogCategory.System, "INFO", "已加入白名单（误报放行）：" + filePath);
+        return true;
+    }
+
+    /// <summary>
+    /// 检查 GitHub Releases 是否有新版本。
+    /// force=false 时 24 小时内不重复检查（避免每次启动都发请求）。
+    /// </summary>
+    public async Task<UpdateCheckResult> CheckForUpdatesAsync(
+        bool force = true,
+        CancellationToken cancellationToken = default)
+    {
+        var now = DateTimeOffset.Now;
+        if (!force && Settings.LastUpdateCheckAt is { } last && (now - last).TotalHours < 24)
+        {
+            return new UpdateCheckResult
+            {
+                Ok = true,
+                HasUpdate = false,
+                CurrentVersion = CurrentVersion.ToString(3),
+                Message = "最近 24 小时内已检查过"
+            };
+        }
+
+        var checker = new UpdateChecker(_cloudHttp, CurrentVersion);
+        var result = await checker.CheckAsync(cancellationToken).ConfigureAwait(false);
+        if (result.Ok)
+        {
+            Settings.LastUpdateCheckAt = now;
+            try
+            {
+                SettingsStore.Save(Settings);
+            }
+            catch
+            {
+                // 记录检查时间失败不影响更新提示。
+            }
+
+            Logger.Log(LogCategory.System, "INFO", "更新检查：" + result.Message);
+        }
+
+        return result;
     }
 
     /// <summary>按当前 Key 组装云端服务商列表（Key 为空的服务商不启用）。</summary>

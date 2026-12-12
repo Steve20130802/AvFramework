@@ -1,4 +1,4 @@
-# 生成免安装单文件发布包（win-x64 self-contained）
+﻿# 生成免安装单文件发布包（win-x64 self-contained）
 #
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\publish-release.ps1

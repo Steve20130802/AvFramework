@@ -9,7 +9,7 @@
 **不用装 .NET，不用装任何东西。**
 
 1. 到 [Releases](https://github.com/Steve20130802/AvFramework/releases/latest) 下载
-   `AvFramework-v0.0.7-win-x64.zip`
+   `AvFramework-v0.0.8-win-x64.zip`
 2. 解压到任意目录（例如 `D:\AVFramework`）
 3. 双击 **`AvFramework.App.exe`**
 
@@ -139,7 +139,17 @@ AvFramework.App.exe --install-shortcut  # 创建桌面与开始菜单快捷方�
 AvFramework.App.exe --guard-enable      # 一键切到"安静干活"模式
 AvFramework.App.exe --guard-status      # 本周期统计
 AvFramework.App.exe --guard-report      # 查看本周安全报告
+
+# 日常顺手操作（v0.0.8）
+AvFramework.App.exe --analyze <文件>     # 单文件深度分析：类型/哈希/特征库/启发式证据
+AvFramework.App.exe --check-update      # 检查是否有新版本
+AvFramework.App.exe --install-shell-menu    # 添加资源管理器右键「用 AV Framework 检查」
+AvFramework.App.exe --uninstall-shell-menu  # 移除右键菜单
 ```
+
+> 除了命令行，日常还有两个更快的入口：
+> - **右键**：资源管理器里右键任意文件 →「用 AV Framework 检查」
+> - **拖放**：把文件或文件夹直接拖进主窗口，立刻开始扫描
 
 > 想给自己电脑加一层安静守护？看 [个人静默守护](personal-guard.md)。
 

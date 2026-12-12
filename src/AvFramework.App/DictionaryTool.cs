@@ -5,6 +5,7 @@ using AvFramework.Core.Cloud;
 using AvFramework.Core.Heuristics;
 using AvFramework.Core.Models;
 using AvFramework.Core.Notifications;
+using AvFramework.Core.Settings;
 using AvFramework.Core.Signatures;
 
 namespace AvFramework.App;
@@ -159,6 +160,32 @@ internal static class DictionaryTool
         if (Has(args, "--db-import-bazaar"))
         {
             return ImportBazaarHashes(services, args);
+        }
+
+        // 单文件深度分析 / 资源管理器右键菜单 / 更新检查
+        if (TryGetArg(args, "--analyze", out var analyzePath))
+        {
+            return AnalyzeFile(services, analyzePath, showUi: false);
+        }
+
+        if (TryGetArg(args, "--check-ui", out var checkUiPath))
+        {
+            return AnalyzeFile(services, checkUiPath, showUi: true);
+        }
+
+        if (Has(args, "--check-update"))
+        {
+            return CheckUpdate(services);
+        }
+
+        if (Has(args, "--install-shell-menu"))
+        {
+            return ReportShell(services.Shell.Install());
+        }
+
+        if (Has(args, "--uninstall-shell-menu"))
+        {
+            return ReportShell(services.Shell.Uninstall());
         }
 
         if (Has(args, "--eicar-test"))
@@ -683,6 +710,63 @@ internal static class DictionaryTool
     }
 
     private static string OneLine(string text) => text.Replace("\r", " ").Replace("\n", " / ");
+
+    /// <summary>单文件深度分析：类型识别 + 特征库 + 启发式（+ 可选云端）。</summary>
+    private static int AnalyzeFile(AvFrameworkServices services, string path, bool showUi)
+    {
+        if (!File.Exists(path))
+        {
+            var message = "文件不存在：" + path;
+            Console.WriteLine(message);
+            if (showUi)
+            {
+                System.Windows.MessageBox.Show(message, "AV Framework 文件检查",
+                    System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+            }
+
+            return 1;
+        }
+
+        // 右键菜单触发时不自动外发哈希；只有用户显式开启云查杀且配了 Key 才查。
+        services.Analysis.IncludeCloud =
+            services.CloudOptions.Enabled && services.Cloud.Providers.Count > 0;
+
+        var report = services.Analysis.AnalyzeAsync(path).GetAwaiter().GetResult();
+        var text = report.ToText();
+
+        // 文件被系统杀软锁定/拦截读取时，报告里已有说明；这里不再抛异常。
+        Console.WriteLine(text);
+
+        if (showUi)
+        {
+            System.Windows.MessageBox.Show(text, "AV Framework 文件检查",
+                System.Windows.MessageBoxButton.OK,
+                report.SignatureMatches.Count > 0
+                    ? System.Windows.MessageBoxImage.Warning
+                    : System.Windows.MessageBoxImage.Information);
+        }
+
+        return report.SignatureMatches.Count > 0 ? 1 : 0;
+    }
+
+    /// <summary>检查 GitHub 是否有新版本。</summary>
+    private static int CheckUpdate(AvFrameworkServices services)
+    {
+        var result = services.CheckForUpdatesAsync().GetAwaiter().GetResult();
+        Console.WriteLine((result.Ok ? "[PASS] " : "[INFO] ") + result.Message);
+        if (result.HasUpdate && !string.IsNullOrWhiteSpace(result.ReleaseUrl))
+        {
+            Console.WriteLine("发布页：" + result.ReleaseUrl);
+        }
+
+        return result.Ok ? 0 : 1;
+    }
+
+    private static int ReportShell(ShellIntegrationResult result)
+    {
+        Console.WriteLine((result.Ok ? "[PASS] " : "[FAIL] ") + result.Message);
+        return result.Ok ? 0 : 1;
+    }
 
     private static bool Has(string[] args, string name) =>
         args.Any(a => string.Equals(a, name, StringComparison.OrdinalIgnoreCase));

@@ -1,8 +1,10 @@
 # AV Framework
 
-**一个能跑、能读、能改的杀毒引擎教学框架**（C# / .NET 9 + WPF）· **v0.0.7**
+**一个能跑、能读、能改的杀毒引擎教学框架**（C# / .NET 9 + WPF）· **v0.0.8**
 
-签名匹配 → 启发式评分 → 云查杀，三层检测链路全部可替换；附带特征库工具链、隔离区、实时防护与 262 个测试。
+签名匹配 → 启发式评分 → 云查杀，三层检测链路全部可替换；附带特征库工具链、隔离区、实时防护与 282 个测试。
+
+v0.0.8 让日常使用更顺手：**资源管理器右键「检查此文件」、拖放扫描、误报一键放行、`--analyze` 深度分析、自动检查更新**。
 
 v0.0.7 新增**个人静默守护**：一键切换成"默默干活、只每周报一次"的模式——
 自动隔离只对确定性证据生效，启发式永远只告警，U 盘插入自动扫描。
@@ -41,7 +43,7 @@ v0.0.7 新增**个人静默守护**：一键切换成"默默干活、只每周�
 
 ### 免安装包（推荐，不需要装任何环境）
 
-1. 到 [Releases](https://github.com/Steve20130802/AvFramework/releases/latest) 下载 `AvFramework-v0.0.7-win-x64.zip`（约 66 MB）
+1. 到 [Releases](https://github.com/Steve20130802/AvFramework/releases/latest) 下载 `AvFramework-v0.0.8-win-x64.zip`（约 66 MB）
 2. 解压到任意目录
 3. 双击 `AvFramework.App.exe`
 
@@ -78,7 +80,10 @@ AvFramework.App.exe --selftest
 | **安静模式** | 告警合并、每小时限频、全屏免打扰——默认不打扰你 |
 | **特征库工具链** | 导入/导出 JSON + YARA、校验、去重、白名单、统计、热重载；支持从 MalwareBazaar 拉取恶意哈希 |
 | **个人静默守护**（v0.0.7） | 一键切到"默默干活"：只增确定性隔离、启发式只告警、完全静默、每周一份报告、U 盘插入自动扫描 |
-| **工程化** | 262 个 xUnit 测试、无界面全流程自检、内存基准、开机自启、单文件打包 |
+| **日常顺手操作**（v0.0.8） | 资源管理器右键「用 AV Framework 检查」、把文件拖进窗口即扫描、误报一键放行 |
+| **深度分析**（v0.0.8） | 类型识别（抓伪装扩展名）+ 哈希 + 特征库命中 + 启发式逐项证据 + 可选云端结论，一次输出 |
+| **更新检查**（v0.0.8） | 启动时静默查 GitHub（每天最多一次），有新版本才提示；手动「检查更新」 |
+| **工程化** | 282 个 xUnit 测试、无界面全流程自检、内存基准、开机自启、单文件打包 |
 
 ### 几个硬指标（本机实测，可复现）
 
@@ -87,7 +92,7 @@ AvFramework.App.exe --selftest
 | 内存占用与文件大小 | **无关**（流式分块匹配，200 MB 文件增量约 12 MB） |
 | 规则编译 | 631 条首次约 1.9 秒，之后进程内缓存 |
 | 误报守门 | `C:\Windows\System32` 200 文件 **0 误报**；真实 Electron 应用 200 文件 **0 误报** |
-| 测试 | 262 / 262 通过 |
+| 测试 | 282 / 282 通过 |
 | 自检 | `SELFTEST RESULT: OK（警告 0 项）` |
 
 详细数据与复现步骤见 [技术文档](docs/technical-reference.md)。
@@ -108,7 +113,7 @@ AvFramework.App.exe --selftest
 ### 技术文章
 
 1. [杀毒软件是怎么判断一个文件是病毒的？](docs/articles/01-how-antivirus-works.md)
-2. [我用 C# 写了个杀毒框架：YARA 子集引擎、流式匹配与 262 个测试](docs/articles/02-build-av-framework.md)
+2. [我用 C# 写了个杀毒框架：YARA 子集引擎、流式匹配与 282 个测试](docs/articles/02-build-av-framework.md)
 3. [一次真实的误报排查：为什么我们把 JavaScript 排除在启发式之外](docs/articles/03-false-positive-postmortem.md)
 
 ---
@@ -143,7 +148,7 @@ src/AvFramework.Core/       引擎（无 UI 依赖，可独立复用）
   Notifications/            安静模式
   Scanning/ Quarantine/ RealTime/ Settings/ Logging/
 src/AvFramework.App/        WPF 界面（7 个页签）+ CLI
-tests/AvFramework.Core.Tests/  262 个 xUnit 测试
+tests/AvFramework.Core.Tests/  282 个 xUnit 测试
 docs/                       文档与文章
 tools/                      打包、编码检查、图标生成
 ```

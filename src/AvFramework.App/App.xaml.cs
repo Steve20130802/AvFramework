@@ -38,6 +38,11 @@ public partial class App : Application
             e.Args.Any(a => a.StartsWith("--cloud-check", StringComparison.OrdinalIgnoreCase)) ||
             e.Args.Any(a => a.StartsWith("--notify-sim", StringComparison.OrdinalIgnoreCase)) ||
             e.Args.Any(a => a.StartsWith("--guard-", StringComparison.OrdinalIgnoreCase)) ||
+            e.Args.Any(a => a.StartsWith("--analyze", StringComparison.OrdinalIgnoreCase)) ||
+            e.Args.Any(a => a.StartsWith("--check-ui", StringComparison.OrdinalIgnoreCase)) ||
+            e.Args.Any(a => a.StartsWith("--check-update", StringComparison.OrdinalIgnoreCase)) ||
+            e.Args.Any(a => a.StartsWith("--install-shell-menu", StringComparison.OrdinalIgnoreCase)) ||
+            e.Args.Any(a => a.StartsWith("--uninstall-shell-menu", StringComparison.OrdinalIgnoreCase)) ||
             e.Args.Any(a => string.Equals(a, "--eicar-test", StringComparison.OrdinalIgnoreCase)))
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;

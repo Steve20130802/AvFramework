@@ -6,6 +6,7 @@
         MinHeight="640" MinWidth="980"
         WindowStartupLocation="CenterScreen"
         Background="#F1F5F9"
+        AllowDrop="True" Drop="OnFilesDropped"
         FontFamily="Segoe UI, Microsoft YaHei UI">
     <Window.Resources>
         <Style TargetType="Button">
@@ -129,6 +130,14 @@
                     <Border Grid.Row="2" Background="White" BorderBrush="#E2E8F0" BorderThickness="1"
                             CornerRadius="8" Padding="1">
                         <DataGrid x:Name="ScanResultsGrid">
+                            <DataGrid.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="深度分析此文件…" Click="AnalyzeSelected_Click" />
+                                    <MenuItem Header="复制诊断信息" Click="CopyDiagnostics_Click" />
+                                    <Separator />
+                                    <MenuItem Header="误报放行（加入白名单）" Click="WhitelistSelected_Click" />
+                                </ContextMenu>
+                            </DataGrid.ContextMenu>
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="文件名" Binding="{Binding FileName}" Width="170" />
                                 <DataGridTextColumn Header="路径" Binding="{Binding FilePath}" Width="*" />
@@ -540,6 +549,8 @@
                                         Click="EnablePersonalGuard_Click" />
                                 <Button Content="查看本周报告" Click="ShowGuardReport_Click" />
                                 <Button Content="导入最新恶意哈希库" Click="ImportMalwareHashes_Click" />
+                                <Button x:Name="ShellMenuButton" Content="添加右键菜单" Click="ToggleShellMenu_Click" />
+                                <Button Content="检查更新" Click="CheckUpdate_Click" />
                             </StackPanel>
 
                             <TextBlock x:Name="GuardStatusText" TextWrapping="Wrap" Foreground="#475569"

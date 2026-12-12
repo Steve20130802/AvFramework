@@ -96,6 +96,8 @@ public partial class MainWindow : Window
         LoadSettingsIntoUi();
         StartNotificationTimer();
         CreateTrayIcon();
+        UpdateShellMenuButton();
+        CheckUpdatesOnStartupAsync();
     }
 
     // ---------------- 启动与防护设置 ----------------
@@ -463,6 +465,60 @@ public partial class MainWindow : Window
             ThreadCount = threadCount,
             MaxFileSizeBytes = maxSizeMb * 1024L * 1024L
         };
+
+        await ExecuteScanAsync(request);
+    }
+
+    /// <summary>把文件/文件夹拖进窗口即扫描（日常"查一下这个文件"的快捷入口）。</summary>
+    private async void OnFilesDropped(object sender, System.Windows.DragEventArgs e)
+    {
+        if (_scanCts is not null || !e.Data.GetDataPresent(System.Windows.DataFormats.FileDrop))
+        {
+            return;
+        }
+
+        if (e.Data.GetData(System.Windows.DataFormats.FileDrop) is not string[] dropped || dropped.Length == 0)
+        {
+            return;
+        }
+
+        var files = dropped.Where(File.Exists).ToList();
+        var directories = dropped.Where(Directory.Exists).ToList();
+        if (files.Count == 0 && directories.Count == 0)
+        {
+            return;
+        }
+
+        // 单个文件：切到"文件"模式并回填路径，用户能看到将要扫描什么。
+        if (files.Count == 1 && directories.Count == 0)
+        {
+            ScanKindCombo.SelectedIndex = 2;
+            ScanPathBox.Text = files[0];
+        }
+        else if (directories.Count == 1 && files.Count == 0)
+        {
+            ScanKindCombo.SelectedIndex = 1;
+            ScanPathBox.Text = directories[0];
+        }
+
+        var paths = files.Concat(directories).ToList();
+        await ExecuteScanAsync(new ScanRequest
+        {
+            Kind = paths.Count == 1 ? (File.Exists(paths[0]) ? ScanTargetKind.File : ScanTargetKind.Directory)
+                                    : ScanTargetKind.File,
+            Paths = paths,
+            ThreadCount = Math.Max(2, Environment.ProcessorCount / 2),
+            MaxFileSizeBytes = 64L * 1024 * 1024
+        });
+    }
+
+    /// <summary>扫描主体：扫描 → 记录 → 更新界面（命令行/拖放/按钮共用）。</summary>
+    private async Task ExecuteScanAsync(ScanRequest request)
+    {
+        if (_scanCts is not null)
+        {
+            return;
+        }
 
         _detections.Clear();
         ScanProgressBar.Value = 0;
@@ -1041,7 +1097,8 @@ public partial class MainWindow : Window
         GuardStatusText.Text =
             $"模式：{mode}｜U 盘监视：{(_services.Settings.MonitorUsb ? "开" : "关")}｜周报周期：每 {_services.Settings.GuardDigestDays} 天\n" +
             _services.Guard.DescribeState() + "\n" +
-            $"监控目录：{(paths.Count == 0 ? "未设置" : string.Join("、", paths))}";
+            $"监控目录：{(paths.Count == 0 ? "未设置" : string.Join("、", paths))}" +
+            $"｜右键菜单：{(_services.Shell.IsInstalled() ? "已添加" : "未添加")}";
     }
 
     private void EnablePersonalGuard_Click(object sender, RoutedEventArgs e)
@@ -1143,6 +1200,164 @@ public partial class MainWindow : Window
             RefreshLogs();
             UpdateRuntimeInfo();
         });
+    }
+
+    // ---------------- 右键菜单 / 深度分析 / 更新检查 ----------------
+
+    private void UpdateShellMenuButton()
+    {
+        try
+        {
+            ShellMenuButton.Content = _services.Shell.IsInstalled() ? "移除右键菜单" : "添加右键菜单";
+        }
+        catch
+        {
+            // 读取注册表失败时保持默认文案。
+        }
+    }
+
+    private void ToggleShellMenu_Click(object sender, RoutedEventArgs e)
+    {
+        var result = _services.Shell.IsInstalled()
+            ? _services.Shell.Uninstall()
+            : _services.Shell.Install();
+        UpdateShellMenuButton();
+        UpdateGuardStatus();
+        MessageBox.Show(result.Message, "资源管理器右键菜单", MessageBoxButton.OK,
+            result.Ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
+
+    private async void CheckUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        StatusBarText.Text = "正在检查更新…";
+        var result = await _services.CheckForUpdatesAsync();
+        StatusBarText.Text = result.Message;
+
+        if (result.HasUpdate)
+        {
+            ShowBalloonText("发现新版本 " + result.LatestVersion, result.Message);
+            var answer = MessageBox.Show(result.Message + "\n\n是否打开发布页查看更新说明？", "检查更新",
+                MessageBoxButton.YesNo, MessageBoxImage.Information);
+            if (answer == MessageBoxResult.Yes && !string.IsNullOrWhiteSpace(result.ReleaseUrl))
+            {
+                OpenUrl(result.ReleaseUrl!);
+            }
+        }
+        else
+        {
+            MessageBox.Show(result.Message, "检查更新", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    /// <summary>启动时静默检查更新（每天最多一次；不打扰，只有发现新版本才提示）。</summary>
+    private async void CheckUpdatesOnStartupAsync()
+    {
+        if (!_services.Settings.AutoCheckUpdates)
+        {
+            return;
+        }
+
+        try
+        {
+            var result = await _services.CheckForUpdatesAsync(force: false);
+            if (result.HasUpdate)
+            {
+                ShowBalloonText("发现新版本 " + result.LatestVersion,
+                    result.Message + "\n可在「启动与防护 → 检查更新」查看");
+                StatusBarText.Text = result.Message;
+            }
+        }
+        catch
+        {
+            // 更新检查失败不打扰用户。
+        }
+    }
+
+    private static void OpenUrl(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+        }
+        catch
+        {
+            // 打不开浏览器时忽略。
+        }
+    }
+
+    private Detection? SelectedDetection => ScanResultsGrid.SelectedItem as Detection;
+
+    private void AnalyzeSelected_Click(object sender, RoutedEventArgs e)
+    {
+        var detection = SelectedDetection;
+        if (detection is null)
+        {
+            MessageBox.Show("请先在结果列表中选择一个文件。", "深度分析",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        _services.Analysis.IncludeCloud =
+            _services.CloudOptions.Enabled && _services.Cloud.Providers.Count > 0;
+        var report = _services.Analysis.AnalyzeAsync(detection.FilePath).GetAwaiter().GetResult();
+        MessageBox.Show(report.ToText(), "文件深度分析", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void CopyDiagnostics_Click(object sender, RoutedEventArgs e)
+    {
+        var detection = SelectedDetection;
+        if (detection is null)
+        {
+            MessageBox.Show("请先在结果列表中选择一个文件。", "复制诊断信息",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        var text =
+            "引擎: " + detection.Engine + "\n" +
+            "规则: " + detection.RuleName + " (" + detection.RuleId + ")\n" +
+            "级别: " + detection.SeverityText + "\n" +
+            "文件: " + detection.FileName + "\n" +
+            "路径: " + detection.FilePath + "\n" +
+            "SHA-256: " + detection.Sha256 + "\n" +
+            "大小: " + detection.SizeText + "\n" +
+            "时间: " + detection.DetectedAtText;
+        try
+        {
+            System.Windows.Clipboard.SetText(text);
+            StatusBarText.Text = "诊断信息已复制到剪贴板";
+        }
+        catch
+        {
+            MessageBox.Show("复制到剪贴板失败。", "复制诊断信息",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    /// <summary>误报放行：加入白名单并立即从当前结果列表移除。</summary>
+    private void WhitelistSelected_Click(object sender, RoutedEventArgs e)
+    {
+        var detection = SelectedDetection;
+        if (detection is null)
+        {
+            MessageBox.Show("请先在结果列表中选择一个文件。", "误报放行",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        var answer = MessageBox.Show(
+            "确定把以下文件加入白名单（以后不再告警）？\n\n" + detection.FilePath,
+            "误报放行", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (answer != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        _services.WhitelistPath(detection.FilePath, "用户误报放行");
+        _detections.Remove(detection);
+        StatusBarText.Text = "已加入白名单：" + detection.FileName;
+        RefreshSignatures();
+        UpdateGuardStatus();
     }
 
     // ---------------- 特征库 ----------------

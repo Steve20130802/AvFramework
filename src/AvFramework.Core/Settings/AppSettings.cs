@@ -110,6 +110,14 @@ public sealed class AppSettings
     /// <summary>安全周报的生成间隔（天）。默认 7 天。</summary>
     public int GuardDigestDays { get; set; } = 7;
 
+    // ---------------- 更新检查 ----------------
+
+    /// <summary>启动时自动检查 GitHub 是否有新版本（每天最多一次）。</summary>
+    public bool AutoCheckUpdates { get; set; } = true;
+
+    /// <summary>最近一次检查更新的时间。</summary>
+    public DateTimeOffset? LastUpdateCheckAt { get; set; }
+
     public AppSettings Clone() => new()
     {
         AutoQuarantine = AutoQuarantine,
@@ -133,7 +141,9 @@ public sealed class AppSettings
         PersonalGuardEnabled = PersonalGuardEnabled,
         MonitorDownloads = MonitorDownloads,
         MonitorUsb = MonitorUsb,
-        GuardDigestDays = GuardDigestDays
+        GuardDigestDays = GuardDigestDays,
+        AutoCheckUpdates = AutoCheckUpdates,
+        LastUpdateCheckAt = LastUpdateCheckAt
     };
 
     public void Normalize()
