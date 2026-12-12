@@ -123,6 +123,44 @@ internal static class DictionaryTool
             return NotifySimulation(services);
         }
 
+        // 个人静默守护
+        if (Has(args, "--guard-enable"))
+        {
+            services.ApplyPersonalGuardPreset();
+            Console.WriteLine("已开启个人静默守护：");
+            Console.WriteLine("  自动隔离：开启（仅对签名命中/云端共识等高置信结论）");
+            Console.WriteLine("  启发式：开启，仅告警不处置");
+            Console.WriteLine("  通知：完全静默，仅每周一份安全报告");
+            Console.WriteLine("  监控：下载目录 + U 盘接入");
+            Console.WriteLine("  监控目录：" + string.Join("、", services.Settings.RealTimePaths));
+            return 0;
+        }
+
+        if (Has(args, "--guard-status"))
+        {
+            Console.WriteLine(services.Guard.DescribeState());
+            Console.WriteLine($"周报周期：每 {services.Settings.GuardDigestDays} 天｜到期：{(services.Guard.IsDigestDue() ? "是" : "否")}");
+            return 0;
+        }
+
+        if (Has(args, "--guard-report"))
+        {
+            Console.WriteLine(services.Guard.BuildDigest().FullText);
+            return 0;
+        }
+
+        if (Has(args, "--guard-digest"))
+        {
+            var digest = services.Guard.TryEmitDigest();
+            Console.WriteLine(digest is null ? "本周期尚未到期（或没有活动记录）" : digest.FullText);
+            return digest is null ? 1 : 0;
+        }
+
+        if (Has(args, "--db-import-bazaar"))
+        {
+            return ImportBazaarHashes(services, args);
+        }
+
         if (Has(args, "--eicar-test"))
         {
             return EicarTest(services);
@@ -133,6 +171,8 @@ internal static class DictionaryTool
         Console.WriteLine("                             | --extract <样本> | --extract-import <样本> | --eicar-test");
         Console.WriteLine("                             | --scan <路径> | --heuristic <路径> | --cloud-check <文件|哈希>");
         Console.WriteLine("                             | --notify-sim");
+        Console.WriteLine("                             | --guard-enable | --guard-status | --guard-report | --guard-digest");
+        Console.WriteLine("                             | --db-import-bazaar [--limit N] [--auth-key K]");
         return 2;
     }
 
@@ -593,6 +633,53 @@ internal static class DictionaryTool
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// 从 MalwareBazaar 拉取最近的恶意样本哈希并导入特征库（只取哈希，不下载样本文件）。
+    /// 需要 abuse.ch Auth-Key：可用 --auth-key 临时指定，或先在界面里配置。
+    /// </summary>
+    private static int ImportBazaarHashes(AvFrameworkServices services, string[] args)
+    {
+        if (TryGetArg(args, "--auth-key", out var authKey) && !string.IsNullOrWhiteSpace(authKey))
+        {
+            services.Settings.MalwareBazaarAuthKey = authKey.Trim();
+            try
+            {
+                services.SaveSettings();
+            }
+            catch
+            {
+                // 保存失败不影响本次导入。
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(services.Settings.MalwareBazaarAuthKey))
+        {
+            Console.WriteLine("[跳过] 未配置 abuse.ch Auth-Key。");
+            Console.WriteLine("       方式一：--db-import-bazaar --auth-key <你的Auth-Key>");
+            Console.WriteLine("       方式二：界面「增强防护 → 云查杀」填入 MalwareBazaar Auth-Key 后保存");
+            return 1;
+        }
+
+        var limit = MalwareHashFeedImporter.MaxBatchSize;
+        if (TryGetArg(args, "--limit", out var limitText) && int.TryParse(limitText, out var parsed))
+        {
+            limit = Math.Clamp(parsed, 1, MalwareHashFeedImporter.MaxBatchSize);
+        }
+
+        Console.WriteLine($"正在从 MalwareBazaar 拉取最近 {limit} 条样本哈希（只取哈希，不下载样本文件）…");
+        var summary = services.ImportMalwareHashFeedAsync(limit).GetAwaiter().GetResult();
+        Console.WriteLine((summary.Ok ? "[PASS] " : "[FAIL] ") + summary.Message);
+
+        if (summary.Ok)
+        {
+            var db = services.Signatures.Database;
+            Console.WriteLine($"当前特征库：" + (db?.GetStatistics().Describe() ?? "未知"));
+            Console.WriteLine("提示：哈希规则是确定性匹配（几乎零误报），与启发式互补；建议每 1-2 周更新一次。");
+        }
+
+        return summary.Ok ? 0 : 1;
     }
 
     private static string OneLine(string text) => text.Replace("\r", " ").Replace("\n", " / ");

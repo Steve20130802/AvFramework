@@ -37,6 +37,7 @@ public partial class App : Application
             e.Args.Any(a => a.StartsWith("--heuristic", StringComparison.OrdinalIgnoreCase)) ||
             e.Args.Any(a => a.StartsWith("--cloud-check", StringComparison.OrdinalIgnoreCase)) ||
             e.Args.Any(a => a.StartsWith("--notify-sim", StringComparison.OrdinalIgnoreCase)) ||
+            e.Args.Any(a => a.StartsWith("--guard-", StringComparison.OrdinalIgnoreCase)) ||
             e.Args.Any(a => string.Equals(a, "--eicar-test", StringComparison.OrdinalIgnoreCase)))
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;

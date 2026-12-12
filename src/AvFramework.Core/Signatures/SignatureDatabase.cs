@@ -82,8 +82,29 @@ public sealed class SignatureDatabase
                 WriteBuiltInDatabase();
             }
 
+            string json;
+            try
+            {
+                json = File.ReadAllText(FilePath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // 极端情况：另一个进程正在写入/文件暂时不可读。
+                Thread.Sleep(60);
+                try
+                {
+                    json = File.ReadAllText(FilePath);
+                }
+                catch (Exception retryEx) when (retryEx is IOException or UnauthorizedAccessException)
+                {
+                    // 仍然不可读（只读目录、磁盘满等）：退回内存版本，
+                    // 保证引擎可用，而不是让整个程序启动失败。
+                    LoadBuiltInRulesIntoMemory();
+                    return;
+                }
+            }
+
             // 兼容两种格式：纯规则数组（旧版）与带元信息的对象（新版）。
-            var json = File.ReadAllText(FilePath);
             DatabaseFile? db = null;
 
             if (json.TrimStart().StartsWith('['))
@@ -150,6 +171,26 @@ public sealed class SignatureDatabase
         File.Move(tmp, FilePath, overwrite: true);
     }
 
+    /// <summary>特征库文件不可用时，退回内存内置规则（不落盘、不抛异常）。</summary>
+    private void LoadBuiltInRulesIntoMemory()
+    {
+        var rules = LoadEmbeddedSampleRules();
+        rules.AddRange(PublicTestSamples.BuildRules());
+
+        _rules.Clear();
+        _whitelist.Clear();
+        _rules.AddRange(rules);
+        Info = new SignatureDatabaseInfo
+        {
+            Version = 1,
+            Description = "内置演示特征库（内存副本：特征库文件不可读）",
+            UpdatedAt = DateTimeOffset.Now,
+            UpdatedBy = "builtin-memory"
+        };
+
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
     /// <summary>首次运行：写出内置库（演示规则 + EICAR 公开测试样本）。</summary>
     private void WriteBuiltInDatabase()
     {
@@ -174,7 +215,51 @@ public sealed class SignatureDatabase
             Rules = rules
         };
 
-        File.WriteAllText(FilePath, JsonSerializer.Serialize(payload, JsonOptions));
+        var json = JsonSerializer.Serialize(payload, JsonOptions);
+
+        // 并发首次启动：界面与命令行（或两个命令行实例）可能同时发现文件缺失。
+        // 用"唯一临时文件 + 原子移动"避免读到半个文件；谁先移动成功谁生效，
+        // 后到者发现目标已存在就直接采用。
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            if (File.Exists(FilePath))
+            {
+                return;
+            }
+
+            var temp = FilePath + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
+            try
+            {
+                File.WriteAllText(temp, json);
+                File.Move(temp, FilePath, overwrite: false);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                TryDeleteFile(temp);
+                if (File.Exists(FilePath))
+                {
+                    return;
+                }
+
+                Thread.Sleep(50 * (attempt + 1));
+            }
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // 临时文件清理失败不影响主流程。
+        }
     }
 
     private static List<SignatureRule> LoadEmbeddedSampleRules()
@@ -230,6 +315,18 @@ public sealed class SignatureDatabase
         var result = ext is ".yar" or ".yara" or ".txt"
             ? MergeFromCandidates(ParseYaraRules(content, new ImportResult()), path, replaceById)
             : Import(content, path, replaceById);
+        return result;
+    }
+
+    /// <summary>
+    /// 直接导入已构造好的规则对象（例如从恶意哈希源批量生成）。
+    /// 走与文本导入完全相同的校验/去重/落盘流程。
+    /// </summary>
+    public ImportResult ImportRules(IEnumerable<SignatureRule> rules, string sourceName = "import", bool replaceById = true)
+    {
+        ArgumentNullException.ThrowIfNull(rules);
+        var result = new ImportResult();
+        MergeInto(rules.ToList(), sourceName, replaceById, result);
         return result;
     }
 

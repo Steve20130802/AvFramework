@@ -1,4 +1,5 @@
 using AvFramework.Core.Cloud;
+using AvFramework.Core.Guard;
 using AvFramework.Core.Heuristics;
 using AvFramework.Core.Logging;
 using AvFramework.Core.Models;
@@ -48,6 +49,15 @@ public sealed class AvFrameworkServices : IDisposable
     /// <summary>扫描与实时防护共用的分析器链：签名 → 启发式 → 云。</summary>
     public IReadOnlyList<IFileAnalyzer> Analyzers { get; }
 
+    /// <summary>个人静默守护的统计与周报服务。</summary>
+    public GuardService Guard { get; }
+
+    /// <summary>U 盘接入监视（只检测、只通知，处置由上层决定）。</summary>
+    public UsbDriveWatcher Usb { get; }
+
+    /// <summary>U 盘扫描完成（仅告警，不自动隔离）。</summary>
+    public event EventHandler<UsbScanCompletedEventArgs>? UsbScanCompleted;
+
     /// <summary>获取开机自启管理器（仅 Windows 有意义）。</summary>
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public AutoStartManager AutoStart { get; }
@@ -71,7 +81,9 @@ public sealed class AvFrameworkServices : IDisposable
         NotificationOptions notificationOptions,
         NotificationCenter notifications,
         IReadOnlyList<IFileAnalyzer> analyzers,
-        HttpClient cloudHttp)
+        HttpClient cloudHttp,
+        GuardService guard,
+        UsbDriveWatcher usb)
     {
         Paths = paths;
         SettingsStore = settingsStore;
@@ -90,6 +102,14 @@ public sealed class AvFrameworkServices : IDisposable
         Notifications = notifications;
         Analyzers = analyzers;
         _cloudHttp = cloudHttp;
+        Guard = guard;
+        Usb = usb;
+
+        if (Settings.MonitorUsb)
+        {
+            Usb.DriveArrived += OnUsbDriveArrived;
+            Usb.Start();
+        }
     }
 
     public static AvFrameworkServices CreateDefault(string? dataRoot = null, AutoStartManager? autoStart = null)
@@ -163,11 +183,18 @@ public sealed class AvFrameworkServices : IDisposable
         notificationOptions.Normalize();
         var notifications = new NotificationCenter(notificationOptions);
 
+        // 个人静默守护：统计 + 周报 + U 盘监视。
+        var guard = new GuardService(
+            new GuardStatsStore(Path.Combine(paths.Root, "guard-stats.json")),
+            TimeSpan.FromDays(settings.GuardDigestDays));
+        var usb = new UsbDriveWatcher();
+
         logger.Log(LogCategory.System, "INFO",
             $"服务初始化完成：数据目录 {paths.Root}，特征规则 {signatures.Rules.Count} 条，" +
             $"启发式={settings.HeuristicsEnabled}({settings.HeuristicSensitivity})，" +
             $"云查杀={settings.CloudEnabled}({cloud.Providers.Count} 个服务商)，" +
             $"通知={settings.NotificationVerbosity}，" +
+            $"U 盘监视={settings.MonitorUsb}，个人守护={settings.PersonalGuardEnabled}，" +
             $"自动隔离={realTimeSettings.AutoQuarantine}，实时并发上限={realTimeSettings.MaxConcurrentAnalyzes}");
 
         return new AvFrameworkServices(
@@ -176,7 +203,8 @@ public sealed class AvFrameworkServices : IDisposable
             heuristicOptions, heuristics,
             cloudOptions, cloud,
             notificationOptions, notifications,
-            analyzers, cloudHttp);
+            analyzers, cloudHttp,
+            guard, usb);
     }
 
     /// <summary>按当前 Key 组装云端服务商列表（Key 为空的服务商不启用）。</summary>
@@ -231,6 +259,178 @@ public sealed class AvFrameworkServices : IDisposable
         RealTime.Settings.AllowedQuarantineRoots = ResolveDemoRoots(Settings);
         RealTime.Settings.ExcludedPaths = new List<string> { Paths.Root };
         RealTime.Settings.Normalize();
+
+        // U 盘监视按配置启停（启动时会先把当前已插着的盘记为已知，不会误报"新插入"）。
+        if (Settings.MonitorUsb)
+        {
+            Usb.Start();
+        }
+        else
+        {
+            Usb.Stop();
+        }
+    }
+
+    /// <summary>
+    /// 一键应用"个人静默守护"预设：这就是"360 的强 + 火绒的静"里，个人能做到的那一半。
+    ///
+    /// 关键取舍：
+    /// - 自动隔离在真实目录生效，但**只对高置信结论**（签名命中、云端多引擎共识）处置；
+    ///   启发式结论永远是"只告警"（`AutoQuarantineAllowed=false`），不会因为评分动了你的文件。
+    /// - 通知改为静默，只保留每周一次的安全报告——这是唯一允许的打扰。
+    /// - 同时打开"下载目录监控"和"U 盘接入扫描"。
+    /// </summary>
+    public void ApplyPersonalGuardPreset()
+    {
+        var settings = Settings;
+        settings.PersonalGuardEnabled = true;
+
+        // 防护
+        settings.AutoQuarantine = true;
+        settings.AutoQuarantineOnlyInDemoDirs = false;
+        settings.StartRealTimeOnLaunch = true;
+        settings.MonitorDownloads = true;
+        settings.MonitorUsb = true;
+
+        // 引擎：启发式开，但只告警
+        settings.HeuristicsEnabled = true;
+        settings.HeuristicSensitivity = HeuristicSensitivity.Balanced;
+        settings.AutoQuarantineHeuristics = false;
+
+        // 安静：完全静默，只留周报
+        settings.NotificationVerbosity = NotificationVerbosity.Silent;
+        settings.SuppressNotificationsFullScreen = true;
+        settings.MaxNotificationsPerHour = 1;
+        settings.GuardDigestDays = settings.GuardDigestDays <= 0 ? 7 : settings.GuardDigestDays;
+
+        settings.RealTimePaths = GetGuardMonitorPaths();
+        SaveSettings();
+    }
+
+    /// <summary>是否处于个人守护预设（用于界面回显）。</summary>
+    public bool PersonalGuardEnabled => Settings.PersonalGuardEnabled;
+
+    /// <summary>个人守护默认监控目录：下载目录（如存在）+ 已配置的有效目录。</summary>
+    public List<string> GetGuardMonitorPaths()
+    {
+        var paths = new List<string>();
+        try
+        {
+            var downloads = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            if (Directory.Exists(downloads))
+            {
+                paths.Add(downloads);
+            }
+        }
+        catch
+        {
+            // 取不到用户目录时退化为空列表。
+        }
+
+        foreach (var existing in Settings.RealTimePaths)
+        {
+            if (!string.IsNullOrWhiteSpace(existing) && Directory.Exists(existing) &&
+                !paths.Contains(existing, StringComparer.OrdinalIgnoreCase))
+            {
+                paths.Add(existing);
+            }
+        }
+
+        return paths;
+    }
+
+    /// <summary>
+    /// 拉取 MalwareBazaar 最近的恶意样本哈希（只取哈希，不下载样本文件）。
+    /// 需要先在「增强防护 → 云查杀」里配置 abuse.ch Auth-Key。
+    /// </summary>
+    public Task<MalwareHashFeedResult> FetchMalwareHashFeedAsync(
+        int limit = MalwareHashFeedImporter.MaxBatchSize,
+        CancellationToken cancellationToken = default)
+    {
+        var importer = new MalwareHashFeedImporter(_cloudHttp, Settings.MalwareBazaarAuthKey);
+        return importer.FetchRecentAsync(limit, cancellationToken);
+    }
+
+    /// <summary>
+    /// 拉取并导入恶意哈希库（SHA-256 精确匹配规则，置信度最高的一层）。
+    /// </summary>
+    public async Task<SignatureImportSummary> ImportMalwareHashFeedAsync(
+        int limit = MalwareHashFeedImporter.MaxBatchSize,
+        CancellationToken cancellationToken = default)
+    {
+        var feed = await FetchMalwareHashFeedAsync(limit, cancellationToken).ConfigureAwait(false);
+        if (!feed.Ok)
+        {
+            return new SignatureImportSummary { Ok = false, Message = feed.Message };
+        }
+
+        var database = Signatures.Database;
+        if (database is null)
+        {
+            return new SignatureImportSummary { Ok = false, Message = "当前特征库实现不支持入库" };
+        }
+
+        var result = database.ImportRules(feed.Rules, "MalwareBazaar");
+        Logger.Log(LogCategory.Cloud, "INFO",
+            $"已导入恶意哈希库：拉取 {feed.Samples.Count} 条，新增/更新 {result.Added} 条，拒绝 {result.Rejected} 条");
+        return new SignatureImportSummary
+        {
+            Ok = true,
+            Message = $"拉取 {feed.Samples.Count} 条，导入 {result.Added} 条，拒绝 {result.Rejected} 条",
+            Fetched = feed.Samples.Count,
+            Added = result.Added,
+            Rejected = result.Rejected
+        };
+    }
+
+    /// <summary>U 盘接入处理：记录事件 → 扫描 → 记录统计与日志，全程只告警、不自动处置。</summary>
+    private async void OnUsbDriveArrived(object? sender, UsbDriveEventArgs e)
+    {
+        try
+        {
+            Logger.Log(LogCategory.System, "INFO", $"检测到可移动磁盘：{e.DisplayName}");
+            Guard.RecordEvent(new GuardEvent
+            {
+                Timestamp = DateTimeOffset.Now,
+                Kind = "Usb",
+                Engine = "",
+                RuleName = "U 盘接入",
+                FileName = e.DisplayName,
+                Action = "UsbArrived"
+            });
+
+            var result = await Scanner.ScanAsync(new ScanRequest
+            {
+                Kind = ScanTargetKind.Directory,
+                Paths = new List<string> { e.RootPath },
+                ThreadCount = 2,
+                MaxFileSizeBytes = 32L * 1024 * 1024
+            }).ConfigureAwait(false);
+
+            // U 盘上的文件可能是用户自己的资料：一律只告警，不自动隔离。
+            foreach (var detection in result.Detections)
+            {
+                Guard.RecordThreat(detection, quarantined: false);
+            }
+
+            Guard.RecordUsbScan(result.FilesScanned, result.Detections.Count);
+            Logger.Log(LogCategory.Scan, result.Detections.Count > 0 ? "WARN" : "INFO",
+                $"U 盘扫描完成：{e.RootPath}，文件 {result.FilesScanned}，威胁 {result.Detections.Count}" +
+                (result.Detections.Count > 0 ? "（仅告警，未自动处置）" : ""));
+
+            UsbScanCompleted?.Invoke(this, new UsbScanCompletedEventArgs
+            {
+                RootPath = e.RootPath,
+                DisplayName = e.DisplayName,
+                FilesScanned = result.FilesScanned,
+                Threats = result.Detections
+            });
+        }
+        catch (Exception ex)
+        {
+            Logger.Log(LogCategory.System, "ERROR", $"U 盘扫描失败：{ex.Message}");
+        }
     }
 
     /// <summary>
@@ -276,6 +476,9 @@ public sealed class AvFrameworkServices : IDisposable
     public void Dispose()
     {
         RealTime.Dispose();
+        Usb.DriveArrived -= OnUsbDriveArrived;
+        Usb.Dispose();
+        Guard.Dispose();
         Cloud.Dispose();
         _cloudHttp.Dispose();
     }

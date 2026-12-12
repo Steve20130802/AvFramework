@@ -2,6 +2,7 @@ using System.IO;
 using System.Text;
 using AvFramework.Core;
 using AvFramework.Core.Cloud;
+using AvFramework.Core.Guard;
 using AvFramework.Core.Heuristics;
 using AvFramework.Core.Models;
 using AvFramework.Core.Notifications;
@@ -277,13 +278,56 @@ internal static class SelfTest
                 cloudProbe.Status == CloudVerdictStatus.Unavailable, cloudProbe.Message);
             Line();
 
+            // 8. 个人静默守护：统计/周报、U 盘监视、预设安全性质
+            var guardBefore = services.Guard.BuildDigest();
+            services.Guard.RecordScan(3);
+            services.Guard.RecordThreat(new Detection
+            {
+                FilePath = Path.Combine(demoDir, "guard-demo.exe"),
+                RuleId = "SELFTEST-GUARD",
+                RuleName = "自检演示规则",
+                Engine = "Signature",
+                Severity = ThreatSeverity.High
+            }, quarantined: false);
+
+            var guardDigest = services.Guard.BuildDigest();
+            Check("个人守护统计已记录",
+                guardDigest.Scans == guardBefore.Scans + 1 && guardDigest.TotalThreats == guardBefore.TotalThreats + 1,
+                guardDigest.ShortText.Replace("\n", " / "));
+            Check("周报文案包含关键信息",
+                guardDigest.FullText.Contains("扫描次数") && guardDigest.FullText.Contains("发现威胁"));
+
+            // U 盘监视：注入驱动器列表，避免依赖真实插入。
+            var fakeDrives = new List<string> { @"E:\" };
+            using (var usbWatcher = new UsbDriveWatcher(() => fakeDrives.ToList()))
+            {
+                var usbEvents = 0;
+                usbWatcher.DriveArrived += (_, _) => usbEvents++;
+                usbWatcher.Start();
+                var seededSilently = usbEvents == 0;
+                fakeDrives.Add(@"F:\");
+                usbWatcher.PollOnce();
+                Check("U 盘监视：已有盘不误报、新插入只报一次",
+                    seededSilently && usbEvents == 1, $"已有盘误报={!seededSilently}，新盘事件数={usbEvents}");
+            }
+
+            // 预设必须保持"启发式永远不可自动处置"这条安全性质。
+            services.ApplyPersonalGuardPreset();
+            Check("个人守护预设：启发式结论仍不可自动隔离",
+                !services.Heuristics.Options.AllowAutoQuarantine);
+            Check("个人守护预设：自身数据目录仍被排除",
+                services.RealTime.Settings.IsExcluded(services.Paths.SignaturesFile),
+                services.Paths.SignaturesFile);
+            Line();
+
             Line("演示目录：");
             Line("  " + demoDir);
             Line("  " + realtimeDir);
             Line("  " + heuristicDir);
             Line();
             Line("说明：病毒判定由三层分析器组成——签名匹配（YARA 子集）、启发式评分（可解释规则）、" +
-                 "云查杀（哈希查询，默认关闭）。接口位于 AvFramework.Core.Scanning.IFileAnalyzer。");
+                 "云查杀（哈希查询，默认关闭）。个人静默守护负责统计、周报与 U 盘扫描。" +
+                 "接口位于 AvFramework.Core.Scanning.IFileAnalyzer。" );
         }
         catch (Exception ex)
         {

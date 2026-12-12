@@ -1,4 +1,4 @@
-﻿# 生成免安装单文件发布包（win-x64 self-contained）
+# 生成免安装单文件发布包（win-x64 self-contained）
 #
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\publish-release.ps1
@@ -109,7 +109,25 @@ Write-Host '==> 6/6 压缩为 zip' -ForegroundColor Cyan
 if (Test-Path $zipPath) {
     Remove-Item -Force $zipPath
 }
-Compress-Archive -Path (Join-Path $packageDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
+
+# 冒烟测试刚退出时，单文件 exe 可能仍被 Defender/延迟释放句柄短暂占用，重试几次。
+$zipped = $false
+for ($attempt = 1; $attempt -le 5; $attempt++) {
+    try {
+        Compress-Archive -Path (Join-Path $packageDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
+        $zipped = $true
+        break
+    }
+    catch {
+        if ($attempt -eq 5) { throw }
+        Write-Host "    zip 被占用，第 $attempt 次重试…" -ForegroundColor Yellow
+        Start-Sleep -Seconds 2
+    }
+}
+
+if (-not $zipped) {
+    throw '压缩失败。'
+}
 $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
 Write-Host ("    zip 大小：{0:N1} MB" -f ((Get-Item $zipPath).Length / 1MB)) -ForegroundColor Green
 Write-Host "    zip SHA-256: $zipHash" -ForegroundColor Green

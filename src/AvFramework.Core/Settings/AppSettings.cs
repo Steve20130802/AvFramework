@@ -93,6 +93,23 @@ public sealed class AppSettings
     /// <summary>每小时最多弹出的通知条数。</summary>
     public int MaxNotificationsPerHour { get; set; } = 4;
 
+    // ---------------- 个人静默守护 ----------------
+
+    /// <summary>
+    /// 是否处于"个人静默守护"模式（由「一键开启」按预设写入，用于界面回显与状态判断）。
+    /// 这个开关本身不改变行为，真正的行为由下面各个具体配置项决定。
+    /// </summary>
+    public bool PersonalGuardEnabled { get; set; }
+
+    /// <summary>是否监控"下载"目录（个人守护预设会打开）。</summary>
+    public bool MonitorDownloads { get; set; }
+
+    /// <summary>是否监视 U 盘接入并自动扫描（只告警、不自动处置）。</summary>
+    public bool MonitorUsb { get; set; } = true;
+
+    /// <summary>安全周报的生成间隔（天）。默认 7 天。</summary>
+    public int GuardDigestDays { get; set; } = 7;
+
     public AppSettings Clone() => new()
     {
         AutoQuarantine = AutoQuarantine,
@@ -112,7 +129,11 @@ public sealed class AppSettings
         CloudAutoQuarantine = CloudAutoQuarantine,
         NotificationVerbosity = NotificationVerbosity,
         SuppressNotificationsFullScreen = SuppressNotificationsFullScreen,
-        MaxNotificationsPerHour = MaxNotificationsPerHour
+        MaxNotificationsPerHour = MaxNotificationsPerHour,
+        PersonalGuardEnabled = PersonalGuardEnabled,
+        MonitorDownloads = MonitorDownloads,
+        MonitorUsb = MonitorUsb,
+        GuardDigestDays = GuardDigestDays
     };
 
     public void Normalize()
@@ -120,6 +141,7 @@ public sealed class AppSettings
         MaxConcurrentAnalyzes = Math.Clamp(MaxConcurrentAnalyzes, 1, 64);
         CloudMinPositives = Math.Clamp(CloudMinPositives, 1, 60);
         MaxNotificationsPerHour = Math.Clamp(MaxNotificationsPerHour, 0, 240);
+        GuardDigestDays = Math.Clamp(GuardDigestDays, 1, 90);
         VirusTotalApiKey = (VirusTotalApiKey ?? "").Trim();
         MalwareBazaarAuthKey = (MalwareBazaarAuthKey ?? "").Trim();
         if (!Enum.IsDefined(typeof(HeuristicSensitivity), HeuristicSensitivity))

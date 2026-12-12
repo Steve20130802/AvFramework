@@ -8,6 +8,7 @@ using System.Windows.Forms;
 using System.Windows.Threading;
 using AvFramework.Core;
 using AvFramework.Core.Cloud;
+using AvFramework.Core.Guard;
 using AvFramework.Core.Heuristics;
 using AvFramework.Core.Models;
 using AvFramework.Core.Notifications;
@@ -36,6 +37,7 @@ public partial class MainWindow : Window
     private readonly bool _startHidden;
     private NotifyIcon? _trayIcon;
     private DispatcherTimer? _notificationTimer;
+    private int _digestTickCounter;
 
     private CancellationTokenSource? _scanCts;
     private bool _realtimeSubscribed;
@@ -85,6 +87,7 @@ public partial class MainWindow : Window
             : demoDir;
 
         _services.Scanner.ProgressChanged += OnScanProgress;
+        _services.UsbScanCompleted += OnUsbScanCompleted;
 
         RefreshQuarantine();
         RefreshLogs();
@@ -112,6 +115,7 @@ public partial class MainWindow : Window
         UpdateAutoStartStatus(mode);
         UpdateRuntimeInfo();
         LoadEnhancementSettingsIntoUi();
+        UpdateGuardStatus();
     }
 
     private void UpdateAutoStartStatus(AutoStartMode mode)
@@ -475,6 +479,15 @@ public partial class MainWindow : Window
                 _detections.Add(detection);
             }
 
+            // 计入个人守护统计（扫描只告警、不自动处置）。
+            _services.Guard.RecordScan(result.FilesScanned);
+            foreach (var detection in result.Detections)
+            {
+                _services.Guard.RecordThreat(detection, quarantined: false);
+            }
+
+            UpdateGuardStatus();
+
             var state = result.Canceled ? "已中断" : "完成";
             var summary =
                 $"扫描{state}：文件 {result.FilesScanned}，威胁 {result.Detections.Count}，" +
@@ -803,6 +816,7 @@ public partial class MainWindow : Window
 
             // 通知策略：是否弹窗由 NotificationCenter 决定（合并/限频/免打扰），
             // 但威胁内容无论如何都会进入上面的列表与日志。
+            _services.Guard.RecordThreat(e.Detection, e.Quarantined);
             var decision = _services.Notifications.Decide(e.Detection);
             if (decision.Batch is not null)
             {
@@ -978,18 +992,31 @@ public partial class MainWindow : Window
             }
 
             UpdateNotificationState();
+
+            // 每约 60 秒检查一次安全周报：这是静默模式下唯一允许的打扰。
+            if (++_digestTickCounter >= 40)
+            {
+                _digestTickCounter = 0;
+                var digest = _services.Guard.TryEmitDigest();
+                if (digest is not null)
+                {
+                    ShowBalloonText(digest.Title, digest.ShortText);
+                    UpdateGuardStatus();
+                }
+            }
         };
         _notificationTimer.Start();
     }
 
-    private void ShowBalloon(NotificationBatch batch)
+    private void ShowBalloon(NotificationBatch batch) => ShowBalloonText(batch.Title, batch.Text);
+
+    private void ShowBalloonText(string title, string text)
     {
         if (_trayIcon is null)
         {
             return;
         }
 
-        var text = batch.Text;
         if (text.Length > 250)
         {
             text = text[..250];
@@ -997,12 +1024,125 @@ public partial class MainWindow : Window
 
         try
         {
-            _trayIcon.ShowBalloonTip(5000, batch.Title, text, ToolTipIcon.Warning);
+            _trayIcon.ShowBalloonTip(5000, title, text, ToolTipIcon.Warning);
         }
         catch
         {
             // 气泡显示失败不影响检测与隔离。
         }
+    }
+
+    // ---------------- 个人静默守护 ----------------
+
+    private void UpdateGuardStatus()
+    {
+        var mode = _services.Settings.PersonalGuardEnabled ? "个人静默守护（已开启）" : "自定义";
+        var paths = _services.Settings.RealTimePaths;
+        GuardStatusText.Text =
+            $"模式：{mode}｜U 盘监视：{(_services.Settings.MonitorUsb ? "开" : "关")}｜周报周期：每 {_services.Settings.GuardDigestDays} 天\n" +
+            _services.Guard.DescribeState() + "\n" +
+            $"监控目录：{(paths.Count == 0 ? "未设置" : string.Join("、", paths))}";
+    }
+
+    private void EnablePersonalGuard_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            _services.ApplyPersonalGuardPreset();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("应用个人守护预设失败：\n" + ex.Message, "个人静默守护",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        LoadSettingsIntoUi();
+        UpdateRuntimeInfo();
+        UpdateGuardStatus();
+
+        // 实时防护若已在运行，按新的监控目录重启一次；否则保持原状态。
+        if (_services.RealTime.IsRunning)
+        {
+            _services.RealTime.Start(_services.Settings.RealTimePaths, _services.Settings.AutoQuarantine);
+        }
+
+        MessageBox.Show(
+            "已开启个人静默守护：\n\n" +
+            "· 自动隔离：仅对签名命中 / 云端多引擎共识等高置信结论生效\n" +
+            "· 启发式：只告警，不会处置你的文件\n" +
+            "· 通知：完全静默，每周只给一份安全报告\n" +
+            "· 监控：" + string.Join("、", _services.Settings.RealTimePaths) + "\n" +
+            "· U 盘：插入后自动扫描，只告警不处置\n\n" +
+            "建议再点一次「导入最新恶意哈希库」，补一层确定性检测。",
+            "个人静默守护", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void ShowGuardReport_Click(object sender, RoutedEventArgs e)
+    {
+        MessageBox.Show(_services.Guard.BuildDigest().FullText, "本周安全报告",
+            MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private async void ImportMalwareHashes_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_services.Settings.MalwareBazaarAuthKey))
+        {
+            MessageBox.Show(
+                "需要先配置 abuse.ch Auth-Key：\n\n「增强防护 → 云查杀」里填写 MalwareBazaar Auth-Key 并保存。",
+                "导入恶意哈希库", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        StatusBarText.Text = "正在从 MalwareBazaar 拉取最近样本哈希…";
+        try
+        {
+            var summary = await _services.ImportMalwareHashFeedAsync();
+            StatusBarText.Text = summary.Message;
+            MessageBox.Show(
+                (summary.Ok ? "导入完成：\n" : "导入失败：\n") + summary.Message,
+                "恶意哈希库", MessageBoxButton.OK,
+                summary.Ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+
+            if (summary.Ok)
+            {
+                RefreshSignatures();
+            }
+
+            UpdateGuardStatus();
+        }
+        catch (Exception ex)
+        {
+            StatusBarText.Text = "导入失败";
+            MessageBox.Show("导入失败：\n" + ex.Message, "恶意哈希库",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void OnUsbScanCompleted(object? sender, UsbScanCompletedEventArgs e)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            var line = e.HasThreats
+                ? $"{DateTime.Now:HH:mm:ss}  [U 盘] {e.DisplayName}：发现 {e.Threats.Count} 个威胁（仅告警）"
+                : $"{DateTime.Now:HH:mm:ss}  [U 盘] {e.DisplayName}：扫描 {e.FilesScanned} 个文件，未发现威胁";
+            _realtimeEvents.Insert(0, line);
+            while (_realtimeEvents.Count > 200)
+            {
+                _realtimeEvents.RemoveAt(_realtimeEvents.Count - 1);
+            }
+
+            // 静默模式下不弹窗（周报里会体现）；其他模式提示一下。
+            if (e.HasThreats && _services.NotificationOptions.Verbosity != NotificationVerbosity.Silent)
+            {
+                var names = string.Join("、", e.Threats.Take(3).Select(t => t.FileName));
+                ShowBalloonText("U 盘发现威胁（仅告警）", e.DisplayName + "\n" + names);
+            }
+
+            UpdateGuardStatus();
+            RefreshLogs();
+            UpdateRuntimeInfo();
+        });
     }
 
     // ---------------- 特征库 ----------------
@@ -1169,6 +1309,8 @@ public partial class MainWindow : Window
         _notificationTimer?.Stop();
         _notificationTimer = null;
         _services.Scanner.ProgressChanged -= OnScanProgress;
+        _services.UsbScanCompleted -= OnUsbScanCompleted;
+        _services.Guard.Flush();
         if (_realtimeSubscribed)
         {
             _services.RealTime.ThreatDetected -= OnRealtimeThreat;

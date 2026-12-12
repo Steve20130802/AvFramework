@@ -462,6 +462,7 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
                     <Border Grid.Row="0" Background="White" BorderBrush="#E2E8F0" BorderThickness="1"
@@ -524,6 +525,25 @@
                             <TextBlock Text="运行信息" FontWeight="SemiBold" FontSize="15" Margin="0,0,0,10" />
                             <TextBlock x:Name="RuntimeInfoText" TextWrapping="Wrap" Foreground="#475569"
                                        LineHeight="22" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Grid.Row="2" Background="White" BorderBrush="#E2E8F0" BorderThickness="1"
+                            CornerRadius="8" Padding="16" Margin="0,12,0,0">
+                        <StackPanel>
+                            <TextBlock Text="个人静默守护" FontWeight="SemiBold" FontSize="15" Margin="0,0,0,10" />
+                            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,10"
+                                       Text="「360 的强 + 火绒的静」里个人能做到的那一半：自动隔离只对高置信结论生效（签名命中、云端多引擎共识），启发式永远只告警；通知完全静默，只每周给一份安全报告；同时监控下载目录与 U 盘接入（U 盘只告警不处置）。" />
+
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                <Button Content="一键开启个人静默守护" Style="{StaticResource PrimaryButton}"
+                                        Click="EnablePersonalGuard_Click" />
+                                <Button Content="查看本周报告" Click="ShowGuardReport_Click" />
+                                <Button Content="导入最新恶意哈希库" Click="ImportMalwareHashes_Click" />
+                            </StackPanel>
+
+                            <TextBlock x:Name="GuardStatusText" TextWrapping="Wrap" Foreground="#475569"
+                                       LineHeight="20" Text="守护状态读取中…" />
                         </StackPanel>
                     </Border>
                 </Grid>
