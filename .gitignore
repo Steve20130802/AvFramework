@@ -9,8 +9,12 @@ runtime-selftest/
 demo-sandbox/
 demo-realtime/
 demo-cancel/
+demo-heuristic/
 selftest-report.txt
 bench-report.txt
+
+## 发布产物（免安装包体积大，只作为 Release 资产分发）
+dist/
 
 ## IDE / 工具目录
 .trae/
